@@ -747,7 +747,12 @@ impl SystemtonStrom {
 pub struct Systemton {
     geteilt: Arc<Mutex<SystemtonPuffer>>,
     stopp: Sender<()>,
+    /// Meldet, wenn die Ströme angehalten sind und alles abgegeben ist.
+    fertig: std::sync::mpsc::Receiver<()>,
 }
+
+/// So lange wartet [`Systemton::beenden`] höchstens auf den letzten Rest.
+const SYSTEMTON_ENDE_MAX: Duration = Duration::from_secs(2);
 
 impl Systemton {
     /// Startet den Systemton-Mitschnitt der Standardausgabe und kehrt sofort
@@ -769,6 +774,7 @@ impl Systemton {
             start: None,
         }));
         let (stopp, warten) = std::sync::mpsc::channel::<()>();
+        let (fertig_tx, fertig) = std::sync::mpsc::channel::<()>();
         let g = Arc::clone(&geteilt);
         let geraet = geraet.map(str::to_string);
         std::thread::Builder::new()
@@ -777,8 +783,10 @@ impl Systemton {
                 move || match plattform::systemton_oeffnen(&g, geraet.as_deref()) {
                     Ok(strom) => {
                         let _ = warten.recv();
+                        // Unter Windows gibt der Mischfaden hier seinen Rest ab.
                         strom.anhalten();
                         drop(strom);
+                        let _ = fertig_tx.send(());
                     }
                     Err(f) => {
                         crate::protokoll!("systemton: {f}");
@@ -789,7 +797,11 @@ impl Systemton {
                 },
             )
             .map_err(|e| format!("Systemton-Thread startet nicht: {e}"))?;
-        Ok(Systemton { geteilt, stopp })
+        Ok(Systemton {
+            geteilt,
+            stopp,
+            fertig,
+        })
     }
 
     /// Ließ sich der Systemton nicht öffnen? Einmalig abholen.
@@ -828,6 +840,9 @@ impl Systemton {
     /// Beendet die Aufnahme und gibt alles als 16 kHz mono zurück.
     pub fn beenden(self) -> Vec<f32> {
         let _ = self.stopp.send(());
+        // Erst den Rest abwarten (Windows: Mischer), sonst fehlte das Ende
+        // der Spur „Andere“ — höchstens kurz, ein hängendes Gerät hält nicht auf.
+        let _ = self.fertig.recv_timeout(SYSTEMTON_ENDE_MAX);
         let Ok(mut g) = self.geteilt.lock() else {
             return Vec::new();
         };
@@ -905,5 +920,60 @@ mod tests {
                 "kein TLS-Backend: {fehler}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod systemton_ende_tests {
+    use super::*;
+
+    /// Ein Systemton ohne Gerät: der „Strom“ ist ein Faden, der auf `stopp`
+    /// wartet und dann wie der Windows-Mischer seinen Rest abgibt.
+    fn systemton_mit_rest(verzoegerung: Duration, melden: bool) -> Systemton {
+        let geteilt = Arc::new(Mutex::new(SystemtonPuffer {
+            proben: vec![0.1; 10],
+            umrechner: None,
+            fehler: None,
+            beendet: false,
+            start: None,
+        }));
+        let (stopp, warten) = std::sync::mpsc::channel::<()>();
+        let (fertig_tx, fertig) = std::sync::mpsc::channel::<()>();
+        let g = Arc::clone(&geteilt);
+        std::thread::spawn(move || {
+            let _ = warten.recv();
+            std::thread::sleep(verzoegerung);
+            if let Ok(mut x) = g.lock() {
+                x.proben.extend([0.5; 5]);
+            }
+            if melden {
+                let _ = fertig_tx.send(());
+            } else {
+                // Hängt: hält den Sender offen, meldet nie.
+                std::thread::sleep(Duration::from_secs(10));
+                drop(fertig_tx);
+            }
+        });
+        Systemton {
+            geteilt,
+            stopp,
+            fertig,
+        }
+    }
+
+    #[test]
+    fn beenden_wartet_auf_den_rest_des_mischers() {
+        let proben = systemton_mit_rest(Duration::from_millis(150), true).beenden();
+        assert_eq!(proben.len(), 15, "der Rest des Mischers fehlt");
+        assert_eq!(proben[14], 0.5);
+    }
+
+    #[test]
+    fn beenden_haengt_nicht_an_einem_haengenden_geraet() {
+        let t = Instant::now();
+        let proben = systemton_mit_rest(Duration::from_millis(0), false).beenden();
+        assert!(t.elapsed() < SYSTEMTON_ENDE_MAX + Duration::from_millis(500));
+        // Was bis dahin da war, kommt trotzdem zurück.
+        assert!(proben.len() >= 10);
     }
 }
