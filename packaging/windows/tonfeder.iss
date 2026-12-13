@@ -8,7 +8,7 @@
 
 #define AppName "Tonfeder"
 #ifndef AppVersion
-#define AppVersion "0.6.0"
+#define AppVersion "0.6.1"
 #endif
 #define AppPublisher "Patrick Weppelmann"
 #define AppExeName "tonfeder.exe"
