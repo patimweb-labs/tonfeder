@@ -2281,7 +2281,12 @@ impl App {
                 }
             }
         }
-        if let Some(l) = &self.leiste {
+        if let Some(l) = &mut self.leiste {
+            // Die Leiste gehört zum System: ihre Farbe folgt dessen Modus,
+            // nicht dem Thema der App.
+            if let Some(t) = ctx.input(|i| i.raw.system_theme) {
+                l.dunkel_setzen(t == egui::Theme::Dark);
+            }
             let laeuft = self.aufnahme.is_some();
             if laeuft != self.leiste_aufnahme {
                 self.leiste_aufnahme = laeuft;
