@@ -180,6 +180,13 @@ extern "C" {
         aggregat: *mut AudioObjectID,
     ) -> OSStatus;
     fn AudioHardwareDestroyAggregateDevice(aggregat: AudioObjectID) -> OSStatus;
+    fn AudioObjectGetPropertyDataSize(
+        obj: AudioObjectID,
+        adresse: *const AudioObjectPropertyAddress,
+        qualifier_groesse: u32,
+        qualifier: *const c_void,
+        groesse: *mut u32,
+    ) -> OSStatus;
     fn AudioObjectGetPropertyData(
         obj: AudioObjectID,
         adresse: *const AudioObjectPropertyAddress,
@@ -205,6 +212,9 @@ const EINGANG: u32 = u32::from_be_bytes(*b"inpt"); // kAudioObjectPropertyScopeI
 const HAUPT: u32 = 0; // kAudioObjectPropertyElementMain
 const DEFAULT_AUSGANG: u32 = u32::from_be_bytes(*b"dOut");
 const PID_ZU_PROZESS: u32 = u32::from_be_bytes(*b"id2p");
+const PROZESSE: u32 = u32::from_be_bytes(*b"prs#"); // kAudioHardwarePropertyProcessObjectList
+const PROZESS_PID: u32 = u32::from_be_bytes(*b"ppid"); // kAudioProcessPropertyPID
+const PROZESS_BUNDLE: u32 = u32::from_be_bytes(*b"pbid"); // kAudioProcessPropertyBundleID
 const GERAET_UID: u32 = u32::from_be_bytes(*b"uid "); // kAudioDevicePropertyDeviceUID
 const TAP_UID: u32 = u32::from_be_bytes(*b"tuid"); // kAudioTapPropertyUID
 const STREAM_FORMAT: u32 = u32::from_be_bytes(*b"sfmt"); // kAudioDevicePropertyStreamFormat
@@ -438,8 +448,12 @@ impl ProzessTap {
     /// das bis dahin Aufgebaute wieder abgerissen.
     fn starten(
         geteilt: &Arc<Mutex<super::SystemtonPuffer>>,
-        geraet_uid: Option<&str>,
+        ziel: TapZiel<'_>,
     ) -> Result<ProzessTap, String> {
+        let geraet_uid = match ziel {
+            TapZiel::Geraet(uid) => Some(uid),
+            TapZiel::Alles | TapZiel::Prozesse(_) => None,
+        };
         if macos_version() < (14, 2) {
             return Err("Der Systemton braucht macOS 14.2 oder neuer".into());
         }
@@ -447,7 +461,7 @@ impl ProzessTap {
         // 1) Tap beschreiben: alle Prozesse, Mono-Mixdown — oder nur das
         //    gewählte Gerät — das eigene Prozessobjekt ausgeschlossen, privat
         //    und ungemutet.
-        let beschreibung = tap_beschreibung(geraet_uid)
+        let beschreibung = tap_beschreibung(ziel)
             .ok_or_else(|| "Der Systemton-Tap ließ sich nicht anlegen".to_string())?;
         let mut tap: AudioObjectID = 0;
         // SAFETY: `beschreibung` lebt während des Aufrufs, `tap` nimmt die ID.
@@ -710,10 +724,21 @@ fn drainierer(
     }
 }
 
-/// Legt die `CATapDescription` an: globaler Mono-Mixdown oder nur das gewählte
-/// Gerät (`geraet_uid`), eigenes Prozessobjekt ausgeschlossen, privat und
-/// ungemutet (der Nutzer hört weiter).
-fn tap_beschreibung(geraet_uid: Option<&str>) -> Option<Retained<AnyObject>> {
+/// Wem der Tap zuhört.
+#[derive(Clone, Copy)]
+enum TapZiel<'a> {
+    /// Allem, was der Rechner abspielt.
+    Alles,
+    /// Nur dem Ausgabegerät mit dieser UID.
+    Geraet(&'a str),
+    /// Nur diesen Prozessobjekten (ein Programm samt Helfern).
+    Prozesse(&'a [AudioObjectID]),
+}
+
+/// Legt die `CATapDescription` an: globaler Mono-Mixdown, nur das gewählte
+/// Gerät oder nur bestimmte Prozesse; sonst das eigene Prozessobjekt
+/// ausgeschlossen. Privat und ungemutet (der Nutzer hört weiter).
+fn tap_beschreibung(ziel: TapZiel<'_>) -> Option<Retained<AnyObject>> {
     // In einem Autorelease-Pool, damit NSNumber/NSArray/NSString (autoreleased)
     // nicht auf dem lang laufenden Thread zurückbleiben.
     objc2::rc::autoreleasepool(|_| {
@@ -736,8 +761,24 @@ fn tap_beschreibung(geraet_uid: Option<&str>) -> Option<Retained<AnyObject>> {
             }
         };
         // SAFETY: `init…` übernimmt das +1 von `alloc`.
-        let obj: *mut AnyObject = match geraet_uid {
-            Some(uid) => {
+        let obj: *mut AnyObject = match ziel {
+            TapZiel::Prozesse(prozesse) => {
+                let array_klasse = objc2::runtime::AnyClass::get(c"NSMutableArray")?;
+                let zahl_klasse = objc2::runtime::AnyClass::get(c"NSNumber")?;
+                // SAFETY: `array` liefert ein leeres, autoreleased NSMutableArray.
+                let auswahl: *mut AnyObject = unsafe { objc2::msg_send![array_klasse, array] };
+                for &p in prozesse {
+                    // SAFETY: autoreleased NSNumber, vom Array gehalten.
+                    unsafe {
+                        let zahl: *mut AnyObject =
+                            objc2::msg_send![zahl_klasse, numberWithUnsignedInt: p];
+                        let _: () = objc2::msg_send![auswahl, addObject: zahl];
+                    }
+                }
+                // `initMonoMixdownOfProcesses:` (macOS 14.2+): nur diese Prozesse.
+                unsafe { objc2::msg_send![obj, initMonoMixdownOfProcesses: auswahl] }
+            }
+            TapZiel::Geraet(uid) => {
                 let uid = NSString::from_str(uid);
                 // `initExcludingProcesses:andDeviceUID:withStream:` (macOS 14.2+):
                 // Tap auf das benannte Gerät, Stream 0, eigene Prozesse ausgeschlossen.
@@ -750,7 +791,7 @@ fn tap_beschreibung(geraet_uid: Option<&str>) -> Option<Retained<AnyObject>> {
                     ]
                 }
             }
-            None => {
+            TapZiel::Alles => {
                 // Globaler Mono-Mixdown über alle Geräte (wie bisher).
                 unsafe { objc2::msg_send![obj, initMonoGlobalTapButExcludeProcesses: liste] }
             }
@@ -785,7 +826,11 @@ pub(crate) fn systemton_oeffnen(
             crate::protokoll!("systemton: {name} fehlt, nehme Standardausgabe");
         }
     }
-    ProzessTap::starten(geteilt, uid.as_deref()).map(super::SystemtonStrom::Mac)
+    let ziel = match uid.as_deref() {
+        Some(uid) => TapZiel::Geraet(uid),
+        None => TapZiel::Alles,
+    };
+    ProzessTap::starten(geteilt, ziel).map(super::SystemtonStrom::Mac)
 }
 
 /// Verschiebung der Ortszeit gegen UTC in Sekunden (inkl. Sommerzeit).
@@ -1715,4 +1760,128 @@ pub fn im_dock(zeigen: bool) {
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
     }
+}
+
+// MARK: Programme (Mithören)
+
+/// Ein HAL-Klient: Prozessobjekt, PID und Bundle-ID.
+struct AudioProzess {
+    objekt: AudioObjectID,
+    pid: libc::pid_t,
+    bundle: String,
+}
+
+/// Alle Prozesse, die Core Audio benutzen (macOS 14.2+), ohne Tonfeder selbst.
+fn audio_prozesse() -> Vec<AudioProzess> {
+    if macos_version() < (14, 2) {
+        return Vec::new();
+    }
+    let a = adresse(PROZESSE, GLOBAL);
+    let mut groesse: u32 = 0;
+    // SAFETY: fragt nur die Größe der Liste ab.
+    let rc = unsafe {
+        AudioObjectGetPropertyDataSize(SYSTEM_OBJEKT, &a, 0, std::ptr::null(), &mut groesse)
+    };
+    if rc != 0 || groesse == 0 {
+        return Vec::new();
+    }
+    let n = groesse as usize / std::mem::size_of::<AudioObjectID>();
+    let mut objekte: Vec<AudioObjectID> = vec![0; n];
+    // SAFETY: `objekte` fasst genau `groesse` Bytes.
+    let rc = unsafe {
+        AudioObjectGetPropertyData(
+            SYSTEM_OBJEKT,
+            &a,
+            0,
+            std::ptr::null(),
+            &mut groesse,
+            objekte.as_mut_ptr() as *mut c_void,
+        )
+    };
+    if rc != 0 {
+        return Vec::new();
+    }
+    objekte.truncate(groesse as usize / std::mem::size_of::<AudioObjectID>());
+    // SAFETY: einfache Abfrage der eigenen PID.
+    let eigene = unsafe { libc::getpid() };
+    objekte
+        .into_iter()
+        .filter_map(|objekt| {
+            let mut pid: libc::pid_t = 0;
+            let mut g = std::mem::size_of::<libc::pid_t>() as u32;
+            let a = adresse(PROZESS_PID, GLOBAL);
+            // SAFETY: `pid` nimmt die Antwort auf.
+            let rc = unsafe {
+                AudioObjectGetPropertyData(
+                    objekt,
+                    &a,
+                    0,
+                    std::ptr::null(),
+                    &mut g,
+                    &mut pid as *mut libc::pid_t as *mut c_void,
+                )
+            };
+            if rc != 0 || pid == eigene {
+                return None;
+            }
+            let bundle = string_eigenschaft(objekt, PROZESS_BUNDLE, GLOBAL)?;
+            (!bundle.is_empty()).then_some(AudioProzess {
+                objekt,
+                pid,
+                bundle,
+            })
+        })
+        .collect()
+}
+
+/// Anzeigename eines Prozesses (ohne „Helper …“).
+fn prozess_name(pid: libc::pid_t, bundle: &str) -> String {
+    let name = objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+        .and_then(|a| a.localizedName())
+        .map(|n| n.to_string());
+    match name {
+        Some(n) if !n.trim().is_empty() => super::programm_name(&n).to_string(),
+        _ => super::programm_kennung(bundle)
+            .rsplit('.')
+            .next()
+            .unwrap_or(bundle)
+            .to_string(),
+    }
+}
+
+/// Programme, die Core Audio benutzen, je Programm einmal (Helfer zählen zum
+/// Programm).
+pub(crate) fn programme() -> Vec<tonfeder_domain::mithoeren::Programm> {
+    let mut aus: Vec<tonfeder_domain::mithoeren::Programm> = Vec::new();
+    for p in audio_prozesse() {
+        let kennung = super::programm_kennung(&p.bundle).to_string();
+        if aus.iter().any(|x| x.kennung == kennung) {
+            continue;
+        }
+        let name = prozess_name(p.pid, &p.bundle);
+        aus.push(tonfeder_domain::mithoeren::Programm { kennung, name });
+    }
+    aus
+}
+
+/// Hört nur dem Programm `kennung` zu (samt seinen Helfer-Prozessen).
+pub(crate) fn programm_oeffnen(
+    geteilt: &Arc<Mutex<super::SystemtonPuffer>>,
+    kennung: &str,
+) -> Result<super::SystemtonStrom, String> {
+    if let Some(h) = systemton_hinweis() {
+        return Err(h.to_string());
+    }
+    let objekte: Vec<AudioObjectID> = audio_prozesse()
+        .into_iter()
+        .filter(|p| super::programm_kennung(&p.bundle) == kennung)
+        .map(|p| p.objekt)
+        .collect();
+    if objekte.is_empty() {
+        return Err(format!(
+            "Das Programm spielt gerade nichts ab ({kennung}). Starte die Wiedergabe und versuch es noch einmal."
+        ));
+    }
+    crate::protokoll!("programm: {kennung}, {} Prozesse", objekte.len());
+    ProzessTap::starten(geteilt, TapZiel::Prozesse(&objekte)).map(super::SystemtonStrom::Mac)
 }

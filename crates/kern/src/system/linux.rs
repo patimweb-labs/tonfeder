@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use tonfeder_domain::einstellungen::{Einfuegen, Taste};
 use tonfeder_domain::ptt::{Ereignis, PortalStand};
 
+pub(crate) use super::linux_programme::{programm_oeffnen, programme};
 use super::Zustellung;
 use crate::protokoll;
 

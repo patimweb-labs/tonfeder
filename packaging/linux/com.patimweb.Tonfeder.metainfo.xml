@@ -48,6 +48,9 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.6.3" date="2026-12-13">
+      <description><p>New area "Listen in": continuously transcribe an input, an output or a single application such as the browser. Start and pause with the big button; pausing and resuming keeps appending to the same transcript.</p></description>
+    </release>
     <release version="0.6.2" date="2026-12-13">
       <description><p>Settings: a "Copy address" button next to the address of the local MCP server, for clients that only need the URL.</p></description>
     </release>

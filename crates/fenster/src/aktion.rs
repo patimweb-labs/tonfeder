@@ -82,6 +82,19 @@ pub enum Aktion {
     /// Sprecher `von` geht in `nach` auf (nur im fertigen Gespräch).
     SprecherZusammenlegen(String, String),
     GespraecheZeigen,
+    /// Mithören starten bzw. pausieren (nur per Maus, nie per Taste).
+    MithoerenUmschalten,
+    MithoerenQuelle(tonfeder_domain::mithoeren::Quelle),
+    /// Die Liste der Programme neu einlesen.
+    ProgrammeAktualisieren,
+    /// Eine neue, leere Mitschrift beginnen.
+    MitschriftNeu,
+    MitschriftOeffnen(String),
+    MitschriftTitel(String),
+    MitschriftTitelBearbeiten(bool),
+    MitschriftKopieren,
+    MitschriftAlsMarkdown,
+    MitschriftLoeschen,
     GespraecheBehaltenTage(Option<u32>),
     /// Lokalen MCP-Server an- oder abschalten.
     McpAn(bool),

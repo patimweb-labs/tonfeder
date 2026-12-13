@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use tonfeder_domain::aktualisierung::{self as rechnung, Angebot, AutoSchritt};
 use tonfeder_domain::gespraech::{self, Abschnitt, Gespraech};
 use tonfeder_domain::katalog::{self, Modell as KModell};
+use tonfeder_domain::mithoeren::{self, Mitschrift, Programm, Quelle};
 use tonfeder_domain::pausen;
 use tonfeder_domain::ptt::{Abbruch as PttAbbruch, Befehl, Ereignis, Ptt};
 use tonfeder_domain::text;
@@ -19,9 +20,9 @@ use tonfeder_erkennung::{Erkenner, MOTOR};
 use tonfeder_kern::aktualisierung;
 use tonfeder_kern::aufnahme::{Aufnahme, Unterbrechung, TARGET_RATE};
 use tonfeder_kern::laden::{self, Abbruch};
-use tonfeder_kern::mitschnitt::{Mitschnitt, Segment, Spur};
-use tonfeder_kern::system::{self, Tasten, Zustellung};
-use tonfeder_kern::{aufraeumen, gespraeche, pfade, protokoll, speicher};
+use tonfeder_kern::mitschnitt::{Einzelquelle, Mitschnitt, Segment, Spur};
+use tonfeder_kern::system::{self, SystemtonZiel, Tasten, Zustellung};
+use tonfeder_kern::{aufraeumen, gespraeche, mitschriften, pfade, protokoll, speicher};
 use tonfeder_oberflaeche::egui;
 use tonfeder_oberflaeche::thema::{self, Thema};
 
@@ -83,6 +84,20 @@ pub enum Nachricht {
         start_ms: u64,
         ende_ms: u64,
         ergebnis: Result<String, String>,
+    },
+    /// Ein erkannter Abschnitt beim Mithören. Er gehört zur Mitschrift mit
+    /// dieser Kennung — auch wenn inzwischen eine andere gezeigt wird; ist sie
+    /// gelöscht, fällt er weg.
+    MithoerenAbschnitt {
+        mitschrift: String,
+        start_ms: u64,
+        ende_ms: u64,
+        ergebnis: Result<String, String>,
+    },
+    /// Die Programme, die gerade Ton abspielen, mit der Nummer der Abfrage.
+    Programme {
+        lauf: u64,
+        liste: Vec<Programm>,
     },
     /// Vom Selbst-Aktualisieren, mit der Nummer seines Laufs.
     Update {
@@ -168,6 +183,15 @@ pub struct App {
     gespraech_lauf: u64,
     gespraech_tx: Option<Sender<(u64, Segment)>>,
     letzte_gespraech_sicherung: Instant,
+    /// Der laufende Mitschnitt beim Mithören.
+    mithoer: Option<Mitschnitt>,
+    /// Erkennungs-Warteschlange fürs Mithören: (Kennung der Mitschrift, Abschnitt).
+    mithoer_tx: Option<Sender<(String, Segment)>>,
+    /// So viel war schon gehört, als dieser Lauf begann (ms): neue Abschnitte
+    /// schließen zeitlich an.
+    mithoer_versatz: u64,
+    letzte_mithoer_sicherung: Instant,
+    programme_lauf: u64,
     /// Der lokale MCP-Server, solange er läuft.
     mcp: Option<tonfeder_kern::mcp::McpServer>,
     /// Selbst-Aktualisieren: Nummer des Laufs (veraltete Meldungen fallen weg),
@@ -270,6 +294,11 @@ impl App {
             gespraech_lauf: 0,
             gespraech_tx: None,
             letzte_gespraech_sicherung: Instant::now(),
+            mithoer: None,
+            mithoer_tx: None,
+            mithoer_versatz: 0,
+            letzte_mithoer_sicherung: Instant::now(),
+            programme_lauf: 0,
             mcp: None,
             update_lauf: 0,
             update_angebot: None,
@@ -296,6 +325,7 @@ impl App {
         app.installiert_lesen();
         app.alte_modelle_lesen();
         app.gespraeche_lesen();
+        app.mitschriften_lesen();
         app.mcp_anwenden();
         app.motor_starten();
         system::rohe_eingabe_abmelden();
@@ -530,6 +560,12 @@ impl App {
     }
 
     fn starten(&mut self, ptt: bool) {
+        if self.mithoer.is_some() {
+            if !ptt {
+                self.hinweis("Gerade läuft Mithören – erst pausieren.");
+            }
+            return;
+        }
         if !self.m.bereit() || self.m.erkennt || self.aufnahme.is_some() {
             if !self.m.bereit() && !ptt {
                 self.hinweis("Das Modell ist noch nicht bereit.");
@@ -839,6 +875,7 @@ impl App {
         !self.m.beschaeftigt()
             && self.aufnahme.is_none()
             && self.mitschnitt.is_none()
+            && self.mithoer.is_none()
             && self.m.laedt.is_none()
             && !matches!(self.m.gespraech, GespraechZustand::Laeuft(_))
     }
@@ -1250,6 +1287,42 @@ impl App {
                     self.gespraech_sichern();
                 }
             }
+            Nachricht::MithoerenAbschnitt {
+                mitschrift,
+                start_ms,
+                ende_ms,
+                ergebnis,
+            } => {
+                let text = match ergebnis {
+                    Ok(t) => t,
+                    Err(f) => {
+                        protokoll!("mithoeren: Abschnitt fehlgeschlagen: {f}");
+                        String::new()
+                    }
+                };
+                let h = &mut self.m.mithoeren;
+                if h.mitschrift.id == mitschrift {
+                    h.offen.retain(|o| o.0 != start_ms);
+                    h.mitschrift.hinzufuegen(start_ms, ende_ms, &text);
+                    // Läuft es noch, sichert der Takt; sonst gleich.
+                    if !h.laeuft {
+                        self.mitschrift_sichern();
+                    }
+                } else if let Some(ms) = self.m.mitschriften.iter_mut().find(|x| x.id == mitschrift)
+                {
+                    // Nachzügler einer Mitschrift, die nicht mehr gezeigt wird.
+                    ms.hinzufuegen(start_ms, ende_ms, &text);
+                    let ms = ms.clone();
+                    if let Err(f) = mitschriften::speichern(&ms) {
+                        protokoll!("mithoeren: sichern fehlgeschlagen: {f}");
+                    }
+                }
+            }
+            Nachricht::Programme { lauf, liste } => {
+                if lauf == self.programme_lauf {
+                    self.m.programme = liste;
+                }
+            }
         }
     }
 
@@ -1309,6 +1382,221 @@ impl App {
                 wecken();
             })
             .ok();
+    }
+
+    // MARK: Mithören
+
+    fn mitschriften_lesen(&mut self) {
+        self.m.mitschriften = mitschriften::auflisten();
+    }
+
+    /// Liest die Programme im Hintergrund (unter Linux ein PipeWire-Rundgang).
+    fn programme_lesen(&mut self) {
+        self.programme_lauf += 1;
+        let lauf = self.programme_lauf;
+        let tx = self.tx.clone();
+        let wecken = self.wecker();
+        std::thread::Builder::new()
+            .name("programme".into())
+            .spawn(move || {
+                let liste = system::programme();
+                let _ = tx.send(Nachricht::Programme { lauf, liste });
+                wecken();
+            })
+            .ok();
+    }
+
+    /// Der Erkennungsfaden fürs Mithören: eine Warteschlange, derselbe Erkenner.
+    fn mithoer_arbeiter_starten(&mut self) {
+        if self.mithoer_tx.is_some() {
+            return;
+        }
+        let Some(e) = self.erkenner.clone() else {
+            return;
+        };
+        let (tx, rx) = channel::<(String, Segment)>();
+        self.mithoer_tx = Some(tx);
+        let antwort = self.tx.clone();
+        let wecken = self.wecker();
+        std::thread::Builder::new()
+            .name("mithoeren-erkennen".into())
+            .spawn(move || {
+                while let Ok((mitschrift, segment)) = rx.recv() {
+                    let t = Instant::now();
+                    let ergebnis = e.erkennen(&segment.proben).map_err(|f| f.to_string());
+                    // Nur Zahlen ins Protokoll — nie erkannter Text.
+                    protokoll!(
+                        "mithoeren: {:.1} s in {} ms",
+                        segment.ende_ms.saturating_sub(segment.start_ms) as f64 / 1000.0,
+                        t.elapsed().as_millis()
+                    );
+                    let _ = antwort.send(Nachricht::MithoerenAbschnitt {
+                        mitschrift,
+                        start_ms: segment.start_ms,
+                        ende_ms: segment.ende_ms,
+                        ergebnis,
+                    });
+                    wecken();
+                }
+            })
+            .ok();
+    }
+
+    fn mithoeren_umschalten(&mut self) {
+        if self.mithoer.is_some() {
+            self.mithoeren_pausieren();
+        } else {
+            self.mithoeren_starten();
+        }
+    }
+
+    /// Startet das Zuhören und schreibt in die gezeigte Mitschrift weiter
+    /// (bzw. in eine neue). Kein Hinweisklang: der ginge beim Ausgang mit in
+    /// die Mitschrift.
+    fn mithoeren_starten(&mut self) {
+        if !self.m.mithoeren_startbar() || self.aufnahme.is_some() || self.mitschnitt.is_some() {
+            if !self.m.bereit() {
+                self.hinweis("Das Modell ist noch nicht bereit.");
+            }
+            return;
+        }
+        let quelle = self.m.einstellungen.mithoeren_quelle.clone();
+        match Mitschnitt::einzeln(&einzelquelle(&quelle)) {
+            Ok(mi) => {
+                self.mithoer_arbeiter_starten();
+                let h = &mut self.m.mithoeren;
+                if h.mitschrift.id.is_empty() {
+                    let jetzt = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0);
+                    h.mitschrift = Mitschrift::neu(
+                        speicher::neue_id(),
+                        jetzt,
+                        mithoeren::titel_fuer(jetzt, crate::zeit::ortsversatz()),
+                    );
+                }
+                h.mitschrift.quelle = quelle.titel();
+                h.laeuft = true;
+                h.titel_bearbeiten = false;
+                self.mithoer_versatz = h.mitschrift.dauer;
+                self.mithoer = Some(mi);
+                self.letzte_mithoer_sicherung = Instant::now();
+                self.welle_zuletzt = None;
+                self.welle_glatt = 0.0;
+                self.m.pegel.clear();
+                self.m.problem = None;
+                self.m.offen = Offen::Nichts;
+                protokoll!("mithoeren: Start ({})", quelle.art_titel());
+            }
+            Err(f) => {
+                let aktion =
+                    (!quelle.ist_systemton()).then_some(ProblemAktion::MikrofonEinstellungen);
+                self.problem(f.to_string(), aktion);
+            }
+        }
+    }
+
+    /// Hält an; die Reste werden noch erkannt und an die Mitschrift gehängt.
+    fn mithoeren_pausieren(&mut self) {
+        let Some(mi) = self.mithoer.take() else {
+            return;
+        };
+        let dauer = self.mithoer_versatz + mi.dauer_ms();
+        let reste = mi.beenden();
+        self.mithoeren_einreihen(reste);
+        let h = &mut self.m.mithoeren;
+        h.laeuft = false;
+        h.mitschrift.dauer = dauer;
+        self.mitschrift_sichern();
+        protokoll!("mithoeren: Pause nach {} s", dauer / 1000);
+    }
+
+    /// Gibt Abschnitte (Zeiten ab Laufbeginn) in die Erkennung und merkt sie
+    /// als offen vor.
+    fn mithoeren_einreihen(&mut self, segmente: Vec<Segment>) {
+        let id = self.m.mithoeren.mitschrift.id.clone();
+        for mut s in segmente {
+            s.start_ms += self.mithoer_versatz;
+            s.ende_ms += self.mithoer_versatz;
+            self.m.mithoeren.offen.push((s.start_ms, s.ende_ms));
+            if let Some(tx) = &self.mithoer_tx {
+                let _ = tx.send((id.clone(), s));
+            }
+        }
+    }
+
+    /// Jedes Bild: Abschnitte schneiden, Pegel, Uhr; alle 10 s sichern.
+    fn mithoeren_takt(&mut self) {
+        let Some(mi) = self.mithoer.as_mut() else {
+            return;
+        };
+        let segmente = mi.takt();
+        let fehler = mi.quelle_fehler();
+        let pegel = mi.pegel();
+        let dauer = self.mithoer_versatz + mi.dauer_ms();
+        self.mithoeren_einreihen(segmente);
+        self.m.mithoeren.mitschrift.dauer = dauer;
+        if let Some(f) = fehler {
+            let systemton = self.m.einstellungen.mithoeren_quelle.ist_systemton();
+            self.mithoeren_pausieren();
+            self.problem(
+                f,
+                (!systemton).then_some(ProblemAktion::MikrofonEinstellungen),
+            );
+            return;
+        }
+        // Welle wie beim Diktat: im Takt des Audios, schnell hoch, langsam runter.
+        let schritt = Duration::from_millis(43);
+        let jetzt = Instant::now();
+        let faellig_seit = self.welle_zuletzt.get_or_insert(jetzt);
+        if jetzt.duration_since(*faellig_seit) >= schritt {
+            *faellig_seit += schritt;
+            if jetzt.duration_since(*faellig_seit) > schritt * 4 {
+                *faellig_seit = jetzt;
+            }
+            let alt = self.welle_glatt;
+            self.welle_glatt = if pegel > alt {
+                alt + (pegel - alt) * 0.45
+            } else {
+                alt + (pegel - alt) * 0.16
+            };
+            self.m.pegel_schieben(self.welle_glatt);
+        }
+        if self.letzte_mithoer_sicherung.elapsed() >= Duration::from_secs(10) {
+            self.letzte_mithoer_sicherung = Instant::now();
+            self.mitschrift_sichern();
+        }
+    }
+
+    /// Sichert die gezeigte Mitschrift, sobald sie Text hat, und führt die
+    /// Liste nach.
+    fn mitschrift_sichern(&mut self) {
+        let ms = &self.m.mithoeren.mitschrift;
+        if ms.id.is_empty() || ms.ist_leer() {
+            return;
+        }
+        if let Err(f) = mitschriften::speichern(ms) {
+            protokoll!("mithoeren: sichern fehlgeschlagen: {f}");
+            return;
+        }
+        let ms = ms.clone();
+        let liste = &mut self.m.mitschriften;
+        match liste.iter_mut().find(|x| x.id == ms.id) {
+            Some(x) => *x = ms,
+            None => {
+                liste.push(ms);
+                liste.sort_by_key(|m| std::cmp::Reverse(m.beginn));
+            }
+        }
+    }
+
+    /// Zeigt eine leere Mitschrift (nur wenn gerade nicht zugehört wird).
+    fn mitschrift_leeren(&mut self) {
+        if self.mithoer.is_none() {
+            self.m.mithoeren = Default::default();
+            self.m.pegel.clear();
+        }
     }
 
     // MARK: Gespräche
@@ -1385,6 +1673,10 @@ impl App {
             return;
         }
         if self.mitschnitt.is_some() {
+            return;
+        }
+        if self.mithoer.is_some() {
+            self.hinweis("Gerade läuft Mithören – erst pausieren.");
             return;
         }
         // Ohne Mikrofon und ohne Systemton gibt es nichts mitzuschreiben.
@@ -1845,6 +2137,10 @@ impl App {
                 if o == Offen::Mikrofon {
                     self.geraete_lesen();
                 }
+                if o == Offen::MithoerenQuelle {
+                    self.geraete_lesen();
+                    self.programme_lesen();
+                }
                 self.m.offen = o;
             }
             Aktion::Schliessen => {
@@ -2023,6 +2319,78 @@ impl App {
                     if b == Bereich::Gespraeche {
                         self.gespraeche_lesen();
                     }
+                    // Beim Mithören zuletzt Gehörtes zeigen, damit man
+                    // weiterschreiben kann.
+                    if b == Bereich::Mithoeren
+                        && self.mithoer.is_none()
+                        && self.m.mithoeren.mitschrift.id.is_empty()
+                    {
+                        if let Some(ms) = self.m.mitschriften.first() {
+                            self.m.mithoeren.mitschrift = ms.clone();
+                        }
+                    }
+                }
+            }
+            Aktion::MithoerenUmschalten => self.mithoeren_umschalten(),
+            Aktion::MithoerenQuelle(q) => {
+                if self.mithoer.is_none() {
+                    self.m.einstellungen.mithoeren_quelle = q;
+                    self.sichern();
+                }
+            }
+            Aktion::ProgrammeAktualisieren => self.programme_lesen(),
+            Aktion::MitschriftNeu => self.mitschrift_leeren(),
+            Aktion::MitschriftOeffnen(id) => {
+                if self.mithoer.is_none() {
+                    if let Some(ms) = self.m.mitschriften.iter().find(|x| x.id == id) {
+                        self.m.mithoeren = crate::modell::Mithoeren {
+                            mitschrift: ms.clone(),
+                            ..Default::default()
+                        };
+                        self.m.pegel.clear();
+                    }
+                }
+            }
+            Aktion::MitschriftTitel(t) => {
+                self.m.mithoeren.mitschrift.titel = t;
+                self.mitschrift_sichern();
+            }
+            Aktion::MitschriftTitelBearbeiten(an) => {
+                self.m.mithoeren.titel_bearbeiten = an;
+                if !an {
+                    // Ein leerer Titel bekommt wieder den aus dem Datum.
+                    let ms = &mut self.m.mithoeren.mitschrift;
+                    if ms.titel.trim().is_empty() {
+                        ms.titel = mithoeren::titel_fuer(ms.beginn, crate::zeit::ortsversatz());
+                    }
+                    self.mitschrift_sichern();
+                }
+            }
+            Aktion::MitschriftKopieren => {
+                let text = self.m.mithoeren.mitschrift.als_text();
+                if !text.is_empty() && system::kopieren(&text) {
+                    self.hinweis("In die Zwischenablage kopiert");
+                }
+            }
+            Aktion::MitschriftAlsMarkdown => {
+                let ms = &self.m.mithoeren.mitschrift;
+                let (text, name) = (ms.als_markdown(), ms.dateiname());
+                if let Some(pfad) = rfd::FileDialog::new().set_file_name(&name).save_file() {
+                    match std::fs::write(&pfad, &text) {
+                        Ok(()) => self.hinweis("Gesichert"),
+                        Err(f) => self.problem(format!("Sichern fehlgeschlagen: {f}"), None),
+                    }
+                }
+            }
+            Aktion::MitschriftLoeschen => {
+                self.m.offen = Offen::Nichts;
+                if self.mithoer.is_some() {
+                    return;
+                }
+                let id = self.m.mithoeren.mitschrift.id.clone();
+                if !id.is_empty() && mitschriften::loeschen(&id) {
+                    self.mitschriften_lesen();
+                    self.mitschrift_leeren();
                 }
             }
             Aktion::GespraechNeu => {
@@ -2376,6 +2744,7 @@ impl App {
         }
         self.aufnahme_takt();
         self.gespraech_takt();
+        self.mithoeren_takt();
         let jetzt_ms = self.start.elapsed().as_millis() as u64;
         // Entwicklerhilfe: `TONFEDER_ANZEIGE=1` zeigt die Anzeige zum Prüfen.
         let erzwungen = std::env::var_os("TONFEDER_ANZEIGE").is_some();
@@ -2624,6 +2993,17 @@ fn mm_ss(ms: u64) -> String {
 }
 
 /// Gibt den Modellordner aus den Einstellungen an die Pfade weiter.
+/// Was der Mitschnitt öffnen soll, für die gewählte Quelle.
+fn einzelquelle(q: &Quelle) -> Einzelquelle {
+    match q {
+        Quelle::Eingang { geraet } => Einzelquelle::Mikrofon(geraet.clone()),
+        Quelle::Ausgang { geraet } => {
+            Einzelquelle::Systemton(SystemtonZiel::Ausgang(geraet.clone()))
+        }
+        Quelle::Programm(p) => Einzelquelle::Systemton(SystemtonZiel::Programm(p.kennung.clone())),
+    }
+}
+
 fn modellordner_anwenden(e: &tonfeder_domain::einstellungen::Einstellungen) {
     let namen: Vec<&str> = katalog::alle(MOTOR)
         .iter()
@@ -2638,6 +3018,28 @@ fn modellordner_anwenden(e: &tonfeder_domain::einstellungen::Einstellungen) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn jede_quelle_oeffnet_das_passende() {
+        use tonfeder_domain::mithoeren::Programm;
+        assert_eq!(
+            einzelquelle(&Quelle::Eingang { geraet: None }),
+            Einzelquelle::Mikrofon(None)
+        );
+        assert_eq!(
+            einzelquelle(&Quelle::Ausgang {
+                geraet: Some("Kopfhörer".into())
+            }),
+            Einzelquelle::Systemton(SystemtonZiel::Ausgang(Some("Kopfhörer".into())))
+        );
+        assert_eq!(
+            einzelquelle(&Quelle::Programm(Programm {
+                kennung: "firefox".into(),
+                name: "Firefox".into()
+            })),
+            Einzelquelle::Systemton(SystemtonZiel::Programm("firefox".into()))
+        );
+    }
     use super::*;
 
     #[test]

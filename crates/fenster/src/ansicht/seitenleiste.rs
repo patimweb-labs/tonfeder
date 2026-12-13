@@ -1,6 +1,7 @@
 //! Seitenleiste: Marke, Verlauf, Modellkarte.
 
 use tonfeder_domain::gespraech::Gespraech;
+use tonfeder_domain::mithoeren::{mm_ss, Mitschrift};
 use tonfeder_domain::verlauf::{dauer, zeitpunkt, Eintrag};
 use tonfeder_oberflaeche::bausteine::{self, funke, iconknopf};
 use tonfeder_oberflaeche::egui::{self, pos2, vec2, Align2, CornerRadius, Rect, Sense, Stroke, Ui};
@@ -58,15 +59,15 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     let liste_hoehe = (ui.available_height() - karte_hoehe).max(0.0);
     let (liste, _) = ui.allocate_exact_size(vec2(breite, liste_hoehe), Sense::hover());
     let mut lu = ui.new_child(egui::UiBuilder::new().max_rect(liste));
-    if m.bereich == Bereich::Gespraeche {
-        gespraeche_liste(&mut lu, m, f, a);
-    } else {
-        verlauf_liste(&mut lu, m, f, a);
+    match m.bereich {
+        Bereich::Gespraeche => gespraeche_liste(&mut lu, m, f, a),
+        Bereich::Mithoeren => mitschriften_liste(&mut lu, m, f, a),
+        Bereich::Diktate => verlauf_liste(&mut lu, m, f, a),
     }
     modellkarte(ui, m, f, a);
 }
 
-/// Umschalter „Diktate | Gespräche“ als Segment.
+/// Umschalter „Diktate | Gespräche | Mithören“ als Segment.
 fn segment(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     let breite = ui.available_width() - 20.0;
     ui.horizontal(|ui| {
@@ -81,10 +82,11 @@ fn segment(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
             egui::StrokeKind::Inside,
         );
         let h = rect.shrink(3.0);
-        let halb = h.width() / 2.0;
+        let halb = h.width() / 3.0;
         for (i, (name, b)) in [
             ("Diktate", Bereich::Diktate),
             ("Gespräche", Bereich::Gespraeche),
+            ("Mithören", Bereich::Mithoeren),
         ]
         .into_iter()
         .enumerate()
@@ -227,6 +229,154 @@ fn gespraeche_liste(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
             }
             ui.add_space(10.0);
         });
+}
+
+/// Die Mitschriften (Mithören), neueste zuerst.
+fn mitschriften_liste(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
+    ui.horizontal(|ui| {
+        ui.set_height(18.0);
+        ui.add_space(20.0);
+        ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+        bausteine::ueberschrift(ui, f, "MITSCHRIFTEN");
+        if !m.mitschriften.is_empty() {
+            ui.label(
+                egui::RichText::new(m.mitschriften.len().to_string())
+                    .font(schrift_halbfett(11.0))
+                    .color(bausteine::mit_alpha(f.text_faint, 0.8)),
+            );
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(14.0);
+            if !m.mithoeren.laeuft && bausteine::textknopf(ui, f, "+ Neue", 11.5).clicked() {
+                a.push(Aktion::MitschriftNeu);
+            }
+        });
+    });
+    ui.add_space(6.0);
+    if m.mitschriften.is_empty() {
+        leer_liste(
+            ui,
+            f,
+            Icon::Ohr,
+            "Noch keine Mitschriften",
+            "Hör einer Quelle zu.",
+        );
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
+            for ms in &m.mitschriften {
+                mitschrift_zeile(ui, m, f, a, ms);
+            }
+            ui.add_space(10.0);
+        });
+}
+
+/// Eine Mitschrift als Karte: Titel, darunter Quelle und gehörte Zeit.
+fn mitschrift_zeile(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>, ms: &Mitschrift) {
+    let breite = ui.available_width() - 20.0;
+    let gezeigt = m.mithoeren.mitschrift.id == ms.id;
+    let laeuft = gezeigt && m.mithoeren.laeuft;
+    // Während des Zuhörens bleibt man bei der laufenden Mitschrift.
+    let aktiv = !m.mithoeren.laeuft && !gezeigt;
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        let (rect, r) = ui.allocate_exact_size(
+            vec2(breite, 58.0),
+            if aktiv {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let ecke = CornerRadius::same(12);
+        if gezeigt {
+            ui.painter().rect_filled(rect, ecke, f.bg_raised);
+            ui.painter().rect_stroke(
+                rect,
+                ecke,
+                Stroke::new(thema::SIZE_RAND, f.border_subtle),
+                egui::StrokeKind::Inside,
+            );
+        } else if ui.rect_contains_pointer(rect) && aktiv {
+            ui.painter()
+                .rect_filled(rect, ecke, bausteine::mit_alpha(f.bg_raised, 0.5));
+        }
+        let y0 = rect.top() + 11.0;
+        let mut x = rect.left() + 12.0;
+        if laeuft {
+            bausteine::punkt(ui, pos2(x + 4.0, y0 + 7.0), 8.0, f.akzent_normal, true);
+            x += 20.0;
+        }
+        let rechts = rect.right() - 12.0;
+        let zeit = ui
+            .painter()
+            .layout_no_wrap(mm_ss(ms.dauer), schrift(11.0), f.text_faint);
+        let einzeilig = |text: String, font, farbe, breite: f32| {
+            let mut job = egui::text::LayoutJob::simple(text, font, farbe, breite.max(20.0));
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            ui.painter().layout_job(job)
+        };
+        let titel = einzeilig(
+            ms.titel.clone(),
+            if gezeigt {
+                schrift_halbfett(14.0)
+            } else {
+                schrift(14.0)
+            },
+            f.text_default,
+            rechts - x,
+        );
+        ui.painter().galley(pos2(x, y0), titel, f.text_default);
+        let unter = einzeilig(
+            ms.quelle.clone(),
+            schrift(12.0),
+            f.text_muted,
+            rechts - zeit.size().x - 10.0 - x,
+        );
+        let y1 = y0 + 22.0;
+        ui.painter().galley(
+            pos2(x, y1 - unter.size().y / 2.0 + 6.0),
+            unter,
+            f.text_muted,
+        );
+        ui.painter().galley(
+            pos2(rechts - zeit.size().x, y1 - zeit.size().y / 2.0 + 6.0),
+            zeit,
+            f.text_faint,
+        );
+        if aktiv && bausteine::klickbar(r, true, &ms.titel).clicked() {
+            a.push(Aktion::MitschriftOeffnen(ms.id.clone()));
+        }
+    });
+}
+
+/// Leere Liste: Symbol, Zeile, kleiner Hinweis.
+fn leer_liste(ui: &mut Ui, f: &Farben, icon: Icon, zeile: &str, hinweis: &str) {
+    let r = ui.max_rect();
+    let c = pos2(r.center().x, r.center().y - 20.0);
+    icon.malen(
+        ui,
+        Rect::from_center_size(c - vec2(0.0, 28.0), vec2(22.0, 22.0)),
+        f.text_faint,
+    );
+    ui.painter().text(
+        c,
+        Align2::CENTER_CENTER,
+        zeile,
+        schrift_mittel(12.5),
+        f.text_muted,
+    );
+    ui.painter().text(
+        c + vec2(0.0, 19.0),
+        Align2::CENTER_CENTER,
+        hinweis,
+        schrift(11.5),
+        f.text_faint,
+    );
 }
 
 fn leer_gespraeche(ui: &mut Ui, f: &Farben) {

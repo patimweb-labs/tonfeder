@@ -1563,3 +1563,387 @@ mod tests {
         assert!(behandle_tastatur(&ctx, false, f8, false));
     }
 }
+
+// MARK: Programme (Mithören)
+//
+// Prozess-Loopback (Windows 10 2004+): `ActivateAudioInterfaceAsync` auf dem
+// virtuellen Gerät `VAD\Process_Loopback` mit der PID eines Programms liefert
+// einen `IAudioClient`, der nur dessen Ton (samt Kindprozessen) aufnimmt.
+// Dasselbe `windows`-Crate in derselben Fassung nutzt cpal für WASAPI.
+
+mod programme {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::Sender;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use ::windows::core::{Interface, PWSTR};
+    use ::windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+    use ::windows::Win32::Media::Audio::{
+        eRender, ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
+        IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+        IAudioCaptureClient, IAudioClient, IAudioSessionControl2, IAudioSessionManager2,
+        IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_SILENT,
+        AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
+        AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
+        AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+        DEVICE_STATE_ACTIVE, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX, WAVE_FORMAT_PCM,
+    };
+    use ::windows::Win32::System::Com::StructuredStorage::{
+        PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+    };
+    use ::windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, BLOB, CLSCTX_ALL, COINIT_MULTITHREADED,
+    };
+    use ::windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use ::windows::Win32::System::Threading::{
+        CreateEventW, OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use ::windows::Win32::System::Variant::VT_BLOB;
+
+    use tonfeder_domain::mithoeren::Programm;
+
+    use super::super::{LeseFaden, SystemtonPuffer, SystemtonStrom};
+
+    /// Format, um das Tonfeder bittet; Windows wandelt (AUTOCONVERTPCM).
+    const RATE: u32 = 48_000;
+    const KANAELE: u16 = 2;
+
+    fn text(e: ::windows::core::Error) -> String {
+        e.message().to_string()
+    }
+
+    /// Schließt ein Handle beim Verlassen.
+    struct Griff(HANDLE);
+    impl Drop for Griff {
+        fn drop(&mut self) {
+            // SAFETY: das Handle gehört diesem Griff.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    /// Programmdatei (nur der Name, kleingeschrieben) eines Prozesses.
+    fn prozess_datei(pid: u32) -> Option<String> {
+        // SAFETY: nur lesender Zugriff; das Handle schließt `Griff`.
+        let h = Griff(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+        let mut puffer = [0u16; 1024];
+        let mut laenge = puffer.len() as u32;
+        // SAFETY: `puffer` fasst `laenge` Zeichen.
+        unsafe {
+            QueryFullProcessImageNameW(
+                h.0,
+                PROCESS_NAME_WIN32,
+                PWSTR(puffer.as_mut_ptr()),
+                &mut laenge,
+            )
+        }
+        .ok()?;
+        let pfad = String::from_utf16_lossy(&puffer[..laenge as usize]);
+        pfad.rsplit(['\\', '/'])
+            .next()
+            .map(|d| d.to_ascii_lowercase())
+    }
+
+    /// Alle Prozesse als (PID, Eltern-PID, Datei).
+    fn prozessliste() -> Vec<(u32, u32, String)> {
+        // SAFETY: Schnappschuss der Prozessliste; das Handle schließt `Griff`.
+        let Ok(schnapp) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+            return Vec::new();
+        };
+        let schnapp = Griff(schnapp);
+        let mut aus = Vec::new();
+        let mut e = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `e` hat die richtige Größe.
+        let mut weiter = unsafe { Process32FirstW(schnapp.0, &mut e) }.is_ok();
+        while weiter {
+            let n = e
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(e.szExeFile.len());
+            aus.push((
+                e.th32ProcessID,
+                e.th32ParentProcessID,
+                String::from_utf16_lossy(&e.szExeFile[..n]),
+            ));
+            // SAFETY: wie oben.
+            weiter = unsafe { Process32NextW(schnapp.0, &mut e) }.is_ok();
+        }
+        aus
+    }
+
+    /// PIDs mit einer Audiositzung auf einem aktiven Ausgabegerät.
+    fn sitzungs_pids() -> ::windows::core::Result<Vec<u32>> {
+        // SAFETY: COM für diesen Faden; doppeltes Initialisieren ist harmlos.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let aufzaehler: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let geraete = aufzaehler.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            let eigene = std::process::id();
+            let mut pids = Vec::new();
+            for i in 0..geraete.GetCount()? {
+                let Ok(geraet) = geraete.Item(i) else {
+                    continue;
+                };
+                let Ok(verwalter) = geraet.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)
+                else {
+                    continue;
+                };
+                let Ok(sitzungen) = verwalter.GetSessionEnumerator() else {
+                    continue;
+                };
+                for j in 0..sitzungen.GetCount()? {
+                    let Ok(s) = sitzungen.GetSession(j) else {
+                        continue;
+                    };
+                    let Ok(s2) = s.cast::<IAudioSessionControl2>() else {
+                        continue;
+                    };
+                    // S_OK (0) heißt: die Systemklänge — die zählen nicht.
+                    if s2.IsSystemSoundsSession().0 == 0 {
+                        continue;
+                    }
+                    if let Ok(pid) = s2.GetProcessId() {
+                        if pid != 0 && pid != eigene && !pids.contains(&pid) {
+                            pids.push(pid);
+                        }
+                    }
+                }
+            }
+            Ok(pids)
+        }
+    }
+
+    /// Programme mit einer Audiositzung, je Programmdatei einmal.
+    pub(crate) fn programme() -> Vec<Programm> {
+        let pids = match sitzungs_pids() {
+            Ok(p) => p,
+            Err(f) => {
+                crate::protokoll!("programme: {}", text(f));
+                return Vec::new();
+            }
+        };
+        let mut aus: Vec<Programm> = Vec::new();
+        for pid in pids {
+            let Some(datei) = prozess_datei(pid) else {
+                continue;
+            };
+            if !aus.iter().any(|p| p.kennung == datei) {
+                aus.push(Programm {
+                    name: super::super::exe_anzeige(&datei),
+                    kennung: datei,
+                });
+            }
+        }
+        aus
+    }
+
+    /// Die Wurzel des Programms `kennung`, das gerade eine Audiositzung hat.
+    fn ziel_pid(kennung: &str) -> Option<u32> {
+        let liste = prozessliste();
+        let sitzung = sitzungs_pids()
+            .ok()?
+            .into_iter()
+            .find(|&pid| prozess_datei(pid).as_deref() == Some(kennung))?;
+        Some(super::super::wurzel_prozess(&liste, sitzung))
+    }
+
+    #[::windows::core::implement(IActivateAudioInterfaceCompletionHandler)]
+    struct Fertig(Sender<::windows::core::Result<IAudioClient>>);
+
+    impl IActivateAudioInterfaceCompletionHandler_Impl for Fertig_Impl {
+        fn ActivateCompleted(
+            &self,
+            vorgang: ::windows::core::Ref<'_, IActivateAudioInterfaceAsyncOperation>,
+        ) -> ::windows::core::Result<()> {
+            let ergebnis = vorgang.ok().and_then(|v| {
+                let mut hr = ::windows::core::HRESULT::default();
+                let mut schnittstelle = None;
+                // SAFETY: liest das Ergebnis der abgeschlossenen Aktivierung.
+                unsafe { v.GetActivateResult(&mut hr, &mut schnittstelle)? };
+                hr.ok()?;
+                schnittstelle
+                    .ok_or_else(|| {
+                        ::windows::core::Error::from_hresult(::windows::core::HRESULT(-1))
+                    })?
+                    .cast::<IAudioClient>()
+            });
+            let _ = self.0.send(ergebnis);
+            Ok(())
+        }
+    }
+
+    /// Aktiviert einen Prozess-Loopback-Client für `pid` samt Kindprozessen.
+    fn client_fuer(pid: u32) -> Result<IAudioClient, String> {
+        let mut parameter = AUDIOCLIENT_ACTIVATION_PARAMS {
+            ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                    TargetProcessId: pid,
+                    ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                },
+            },
+        };
+        let variante = PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt: VT_BLOB,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    Anonymous: PROPVARIANT_0_0_0 {
+                        blob: BLOB {
+                            cbSize: std::mem::size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+                            pBlobData: &mut parameter as *mut AUDIOCLIENT_ACTIVATION_PARAMS
+                                as *mut u8,
+                        },
+                    },
+                }),
+            },
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let fertig: IActivateAudioInterfaceCompletionHandler = Fertig(tx).into();
+        // SAFETY: `variante` und `parameter` leben, bis die Antwort da ist.
+        unsafe {
+            ActivateAudioInterfaceAsync(
+                VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+                &IAudioClient::IID,
+                Some(&variante),
+                &fertig,
+            )
+        }
+        .map_err(text)?;
+        let ergebnis = rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "Windows hat den Programm-Ton nicht freigegeben.".to_string())?;
+        drop(variante);
+        ergebnis.map_err(text)
+    }
+
+    /// Hört nur dem Programm `kennung` (Programmdatei) zu.
+    pub(crate) fn programm_oeffnen(
+        geteilt: &Arc<Mutex<SystemtonPuffer>>,
+        kennung: &str,
+    ) -> Result<SystemtonStrom, String> {
+        let pid = ziel_pid(kennung).ok_or_else(|| {
+            format!(
+                "{} spielt gerade nichts ab. Starte die Wiedergabe und versuch es noch einmal.",
+                super::super::exe_anzeige(kennung)
+            )
+        })?;
+        crate::protokoll!("programm: {kennung}, Wurzel-PID {pid}");
+        if let Ok(mut g) = geteilt.lock() {
+            g.umrechner = Some(super::super::Umrechner::neu(
+                RATE,
+                super::super::TARGET_RATE,
+            ));
+        }
+        let g = Arc::clone(geteilt);
+        let faden = LeseFaden::starten("programm-lesen", move |stopp, bereit| {
+            if let Err(f) = lesen(pid, &g, &stopp, &bereit) {
+                let _ = bereit.send(Err(f));
+            }
+        })?;
+        Ok(SystemtonStrom::Faden(faden))
+    }
+
+    /// Läuft im Lesefaden: öffnet den Client, meldet `bereit` und liest, bis
+    /// `stopp` gesetzt ist.
+    fn lesen(
+        pid: u32,
+        geteilt: &Arc<Mutex<SystemtonPuffer>>,
+        stopp: &AtomicBool,
+        bereit: &Sender<Result<(), String>>,
+    ) -> Result<(), String> {
+        // SAFETY: COM für diesen Faden.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let client = client_fuer(pid)?;
+        let block = KANAELE * 2;
+        let format = WAVEFORMATEX {
+            wFormatTag: WAVE_FORMAT_PCM as u16,
+            nChannels: KANAELE,
+            nSamplesPerSec: RATE,
+            nAvgBytesPerSec: RATE * u32::from(block),
+            nBlockAlign: block,
+            wBitsPerSample: 16,
+            cbSize: 0,
+        };
+        // SAFETY: `format` lebt während des Aufrufs; das Ereignis schließt `Griff`.
+        let (aufnahme, ereignis) = unsafe {
+            client
+                .Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_LOOPBACK
+                        | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+                        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+                    200_000, // 20 ms in 100-ns-Einheiten
+                    0,
+                    &format,
+                    None,
+                )
+                .map_err(text)?;
+            let ereignis = Griff(CreateEventW(None, false, false, None).map_err(text)?);
+            client.SetEventHandle(ereignis.0).map_err(text)?;
+            let aufnahme: IAudioCaptureClient = client.GetService().map_err(text)?;
+            client.Start().map_err(text)?;
+            (aufnahme, ereignis)
+        };
+        let _ = bereit.send(Ok(()));
+        while !stopp.load(Ordering::SeqCst) {
+            // SAFETY: wartet höchstens 100 ms auf das eigene Ereignis.
+            if unsafe { WaitForSingleObject(ereignis.0, 100) } != WAIT_OBJECT_0 {
+                continue;
+            }
+            loop {
+                // SAFETY: Paket lesen und sofort freigeben; `daten` gilt bis dahin.
+                let paket = unsafe { aufnahme.GetNextPacketSize() }.map_err(text)?;
+                if paket == 0 {
+                    break;
+                }
+                let mut daten: *mut u8 = std::ptr::null_mut();
+                let mut rahmen = 0u32;
+                let mut flags = 0u32;
+                unsafe { aufnahme.GetBuffer(&mut daten, &mut rahmen, &mut flags, None, None) }
+                    .map_err(text)?;
+                let n = rahmen as usize * usize::from(KANAELE);
+                let proben: Vec<i16> =
+                    if flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || daten.is_null() {
+                        vec![0; n]
+                    } else {
+                        // SAFETY: `daten` zeigt auf `rahmen` Rahmen im erbetenen Format.
+                        unsafe { std::slice::from_raw_parts(daten as *const i16, n) }.to_vec()
+                    };
+                unsafe { aufnahme.ReleaseBuffer(rahmen) }.map_err(text)?;
+                super::super::systemton_anhaengen(&proben, geteilt, usize::from(KANAELE), RATE);
+            }
+        }
+        // SAFETY: Strom anhalten; COM-Objekte geben sich beim Verlassen frei.
+        unsafe {
+            let _ = client.Stop();
+        }
+        if let Ok(mut g) = geteilt.lock() {
+            let rest = g
+                .umrechner
+                .as_mut()
+                .map(super::super::Umrechner::abschliessen)
+                .unwrap_or_default();
+            g.proben.extend(rest);
+        }
+        drop(ereignis);
+        Ok(())
+    }
+}
+
+pub(crate) use programme::{programm_oeffnen, programme};

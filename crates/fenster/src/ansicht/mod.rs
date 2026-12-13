@@ -6,6 +6,7 @@ mod einstellungen;
 mod gespraeche;
 mod hud;
 mod kopf;
+mod mithoeren;
 mod rekorder;
 mod seitenleiste;
 mod transkript;
@@ -55,9 +56,15 @@ pub fn zeichnen(wurzel: &mut egui::Ui, m: &Modell, f: &Farben) -> Vec<Aktion> {
             }
             match m.bildschirm() {
                 _ if m.bereich == Bereich::Gespraeche => gespraeche::zeichnen(ui, m, f, &mut a),
+                Bildschirm::KeinModell | Bildschirm::Vorbereiten
+                    if m.bereich == Bereich::Mithoeren && !m.mithoeren.mitschrift.ist_leer() =>
+                {
+                    mithoeren::zeichnen(ui, m, f, &mut a)
+                }
                 Bildschirm::KeinModell | Bildschirm::Vorbereiten => {
                     einfuehrung::zeichnen(ui, m, f, &mut a)
                 }
+                _ if m.bereich == Bereich::Mithoeren => mithoeren::zeichnen(ui, m, f, &mut a),
                 _ => {
                     rekorder::zeichnen(ui, m, f, &mut a);
                     transkript::zeichnen(ui, m, f, &mut a);
@@ -98,6 +105,15 @@ pub fn zeichnen(wurzel: &mut egui::Ui, m: &Modell, f: &Farben) -> Vec<Aktion> {
             )
         }
         Offen::Teilnehmer => gespraeche::teilnehmer(ctx, m, f, &mut a),
+        Offen::MitschriftLoeschen => bestaetigen(
+            ctx,
+            f,
+            "Diese Mitschrift löschen?",
+            "Der mitgeschriebene Text ist danach weg.",
+            "Löschen",
+            Aktion::MitschriftLoeschen,
+            &mut a,
+        ),
         Offen::GespraechLoeschen => bestaetigen(
             ctx,
             f,

@@ -23,6 +23,8 @@ use mac as plattform;
 mod linux;
 #[cfg(target_os = "linux")]
 use linux as plattform;
+#[cfg(target_os = "linux")]
+mod linux_programme;
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -35,7 +37,7 @@ mod leiste;
 mod mischer;
 mod paket;
 pub use leiste::{Leiste, LeistenBefehl};
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 pub(crate) use mischer::Mischer;
 pub use paket::{
     ausfuehrbar_machen, buendel_aus_dmg, msi_und_neustart, ohne_fenster, zip_entpacken,
@@ -794,6 +796,10 @@ pub(crate) enum SystemtonStrom {
     Windows(windows::Loopbacks),
     #[cfg(target_os = "macos")]
     Mac(mac::ProzessTap),
+    /// Ein eigener Faden, der selbst liest (PipeWire-Ziel unter Linux,
+    /// Prozess-Loopback unter Windows).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Faden(LeseFaden),
 }
 
 impl SystemtonStrom {
@@ -807,8 +813,143 @@ impl SystemtonStrom {
             SystemtonStrom::Windows(l) => l.anhalten(),
             #[cfg(target_os = "macos")]
             SystemtonStrom::Mac(p) => p.anhalten(),
+            SystemtonStrom::Faden(f) => f.anhalten(),
         }
     }
+}
+
+/// Ein Lesefaden mit Stoppsignal: `anhalten` setzt das Signal und wartet, bis
+/// der Faden seinen letzten Puffer abgegeben hat.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) struct LeseFaden {
+    pub stopp: Arc<std::sync::atomic::AtomicBool>,
+    pub faden: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+impl LeseFaden {
+    /// Startet `lesen(stopp)` auf einem eigenen Faden. `lesen` öffnet die
+    /// Quelle, meldet über `bereit` Erfolg oder Fehler und liest dann, bis
+    /// `stopp` gesetzt ist. Kehrt zurück, sobald `bereit` geantwortet hat.
+    pub fn starten(
+        name: &str,
+        lesen: impl FnOnce(Arc<std::sync::atomic::AtomicBool>, std::sync::mpsc::Sender<Result<(), String>>)
+            + Send
+            + 'static,
+    ) -> Result<LeseFaden, String> {
+        let stopp = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (bereit_tx, bereit) = std::sync::mpsc::channel();
+        let s = Arc::clone(&stopp);
+        let faden = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || lesen(s, bereit_tx))
+            .map_err(|e| format!("{name}: Faden startet nicht ({e})"))?;
+        match bereit.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(LeseFaden {
+                stopp,
+                faden: Mutex::new(Some(faden)),
+            }),
+            Ok(Err(f)) => {
+                let _ = faden.join();
+                Err(f)
+            }
+            Err(_) => {
+                stopp.store(true, std::sync::atomic::Ordering::SeqCst);
+                Err(format!("{name}: keine Antwort beim Öffnen"))
+            }
+        }
+    }
+
+    pub fn anhalten(&self) {
+        self.stopp.store(true, std::sync::atomic::Ordering::SeqCst);
+        let faden = self.faden.lock().ok().and_then(|mut f| f.take());
+        if let Some(f) = faden {
+            let _ = f.join();
+        }
+    }
+}
+
+/// Wem der Systemton zuhört.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SystemtonZiel {
+    /// Was ein Ausgabegerät abspielt (`None` = alles bzw. Standardausgabe).
+    Ausgang(Option<String>),
+    /// Nur ein Programm ([`tonfeder_domain::mithoeren::Programm::kennung`]).
+    Programm(String),
+}
+
+/// macOS: Helfer-Prozesse spielen oft den Ton ihres Programms ab (Chrome über
+/// `com.google.Chrome.helper`, „Google Chrome Helper (Renderer)“). Sie gehören
+/// zum Programm: Kennung und Name ohne den Helfer-Teil.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn programm_kennung(bundle: &str) -> &str {
+    match bundle.to_ascii_lowercase().find(".helper") {
+        Some(i) => &bundle[..i],
+        None => bundle,
+    }
+}
+
+/// Wie [`programm_kennung`], für den Anzeigenamen („… Helper (Renderer)“).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn programm_name(name: &str) -> &str {
+    match name.find(" Helper") {
+        Some(i) if i > 0 => &name[..i],
+        _ => name,
+    }
+}
+
+/// Windows: Browser spielen ihren Ton aus Kindprozessen ab. Der Prozess-
+/// Loopback nimmt den ganzen Baum ab einer Wurzel; Wurzel ist der oberste
+/// Vorfahr mit derselben Programmdatei. `prozesse`: (PID, Eltern-PID, Datei).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn wurzel_prozess(prozesse: &[(u32, u32, String)], pid: u32) -> u32 {
+    let datei = |p: u32| {
+        prozesse
+            .iter()
+            .find(|x| x.0 == p)
+            .map(|x| x.2.to_ascii_lowercase())
+    };
+    let Some(eigene) = datei(pid) else {
+        return pid;
+    };
+    let mut wurzel = pid;
+    // Höchstens so viele Schritte wie Prozesse: PIDs können sich im Kreis
+    // zeigen, wenn ein Elternprozess längst beendet und die PID neu vergeben ist.
+    for _ in 0..prozesse.len() {
+        let Some(eltern) = prozesse.iter().find(|x| x.0 == wurzel).map(|x| x.1) else {
+            break;
+        };
+        if eltern == wurzel || datei(eltern).as_deref() != Some(eigene.as_str()) {
+            break;
+        }
+        wurzel = eltern;
+    }
+    wurzel
+}
+
+/// Windows: Anzeigename aus der Programmdatei („firefox.exe“ → „Firefox“).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn exe_anzeige(datei: &str) -> String {
+    let stamm = datei
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(datei)
+        .trim_end_matches(".exe")
+        .trim_end_matches(".EXE");
+    let mut z = stamm.chars();
+    match z.next() {
+        Some(erster) => erster.to_uppercase().chain(z).collect(),
+        None => datei.to_string(),
+    }
+}
+
+/// Programme, die gerade Ton abspielen (oder abspielen könnten), nach Namen
+/// sortiert. Leer, wo das System das nicht hergibt.
+pub fn programme() -> Vec<tonfeder_domain::mithoeren::Programm> {
+    let mut liste = plattform::programme();
+    liste.sort_by_key(|p| p.name.to_lowercase());
+    liste.dedup_by(|a, b| a.kennung == b.kennung);
+    liste
 }
 
 /// Eine laufende Aufnahme des Systemtons (das, was der Rechner abspielt).
@@ -836,6 +977,11 @@ impl Systemton {
     /// (`None` = Standardausgabe). Fehlt das Gerät, nimmt es die
     /// Standardausgabe und vermerkt das im Protokoll (wie beim Mikrofon-Ersatz).
     pub fn starten_fuer(geraet: Option<&str>) -> Result<Systemton, String> {
+        Self::starten_mit(SystemtonZiel::Ausgang(geraet.map(str::to_string)))
+    }
+
+    /// Startet den Systemton für ein Ausgabegerät oder nur ein Programm.
+    pub fn starten_mit(ziel: SystemtonZiel) -> Result<Systemton, String> {
         let geteilt = Arc::new(Mutex::new(SystemtonPuffer {
             proben: Vec::with_capacity(TARGET_RATE as usize * 60),
             umrechner: None,
@@ -846,11 +992,16 @@ impl Systemton {
         let (stopp, warten) = std::sync::mpsc::channel::<()>();
         let (fertig_tx, fertig) = std::sync::mpsc::channel::<()>();
         let g = Arc::clone(&geteilt);
-        let geraet = geraet.map(str::to_string);
         std::thread::Builder::new()
             .name("systemton".into())
-            .spawn(
-                move || match plattform::systemton_oeffnen(&g, geraet.as_deref()) {
+            .spawn(move || {
+                let geoeffnet = match &ziel {
+                    SystemtonZiel::Ausgang(geraet) => {
+                        plattform::systemton_oeffnen(&g, geraet.as_deref())
+                    }
+                    SystemtonZiel::Programm(kennung) => plattform::programm_oeffnen(&g, kennung),
+                };
+                match geoeffnet {
                     Ok(strom) => {
                         let _ = warten.recv();
                         // Unter Windows gibt der Mischfaden hier seinen Rest ab.
@@ -864,8 +1015,8 @@ impl Systemton {
                             x.fehler = Some(f);
                         }
                     }
-                },
-            )
+                }
+            })
             .map_err(|e| format!("Systemton-Thread startet nicht: {e}"))?;
         Ok(Systemton {
             geteilt,
@@ -1036,6 +1187,91 @@ mod systemton_ende_tests {
         let proben = systemton_mit_rest(Duration::from_millis(150), true).beenden();
         assert_eq!(proben.len(), 15, "der Rest des Mischers fehlt");
         assert_eq!(proben[14], 0.5);
+    }
+
+    #[test]
+    fn wurzel_ist_der_oberste_gleiche_vorfahr() {
+        let p = |pid, eltern, datei: &str| (pid, eltern, datei.to_string());
+        let prozesse = [
+            p(1, 0, "explorer.exe"),
+            p(10, 1, "firefox.exe"),
+            p(11, 10, "firefox.exe"),
+            p(12, 11, "Firefox.exe"),
+            p(20, 1, "spotify.exe"),
+            // Kreis über neu vergebene PIDs: darf nicht hängen.
+            p(30, 31, "a.exe"),
+            p(31, 30, "a.exe"),
+        ];
+        assert_eq!(wurzel_prozess(&prozesse, 12), 10);
+        assert_eq!(wurzel_prozess(&prozesse, 10), 10);
+        assert_eq!(wurzel_prozess(&prozesse, 20), 20);
+        assert_eq!(wurzel_prozess(&prozesse, 99), 99);
+        let w = wurzel_prozess(&prozesse, 30);
+        assert!(w == 30 || w == 31);
+    }
+
+    #[test]
+    fn anzeige_aus_programmdatei() {
+        assert_eq!(exe_anzeige("firefox.exe"), "Firefox");
+        assert_eq!(exe_anzeige(r"C:\Programme\Spotify\Spotify.exe"), "Spotify");
+        assert_eq!(exe_anzeige("msedge"), "Msedge");
+    }
+
+    #[test]
+    fn helfer_gehoeren_zu_ihrem_programm() {
+        assert_eq!(
+            programm_kennung("com.google.Chrome.helper"),
+            "com.google.Chrome"
+        );
+        assert_eq!(
+            programm_kennung("com.google.Chrome.helper.Renderer"),
+            "com.google.Chrome"
+        );
+        assert_eq!(
+            programm_kennung("org.mozilla.firefox"),
+            "org.mozilla.firefox"
+        );
+        assert_eq!(
+            programm_name("Google Chrome Helper (Renderer)"),
+            "Google Chrome"
+        );
+        assert_eq!(programm_name("Spotify"), "Spotify");
+        assert_eq!(programm_name(" Helper"), " Helper");
+    }
+
+    #[test]
+    fn lesefaden_liest_bis_zum_stopp() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let runden = Arc::new(AtomicUsize::new(0));
+        let r = Arc::clone(&runden);
+        let f = LeseFaden::starten("test-lesen", move |stopp, bereit| {
+            let _ = bereit.send(Ok(()));
+            while !stopp.load(Ordering::SeqCst) {
+                r.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        f.anhalten();
+        let n = runden.load(Ordering::SeqCst);
+        assert!(n > 0);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            runden.load(Ordering::SeqCst),
+            n,
+            "läuft nach anhalten weiter"
+        );
+        // Zweimal anhalten schadet nicht.
+        f.anhalten();
+    }
+
+    #[test]
+    fn lesefaden_meldet_fehler_beim_oeffnen() {
+        let f = LeseFaden::starten("test-fehler", |_, bereit| {
+            let _ = bereit.send(Err("Quelle fehlt".into()));
+        });
+        assert_eq!(f.err().as_deref(), Some("Quelle fehlt"));
     }
 
     #[test]

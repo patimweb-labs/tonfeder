@@ -4890,7 +4890,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tonfeder-domain"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4898,7 +4898,7 @@ dependencies = [
 
 [[package]]
 name = "tonfeder-erkennung"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "sherpa-onnx",
  "thiserror 2.0.21",
@@ -4907,7 +4907,7 @@ dependencies = [
 
 [[package]]
 name = "tonfeder-fenster"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "arboard",
  "eframe",
@@ -4923,7 +4923,7 @@ dependencies = [
 
 [[package]]
 name = "tonfeder-kern"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4942,6 +4942,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-service-management",
+ "pipewire",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -4955,13 +4956,15 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "uuid",
+ "windows",
+ "windows-core",
  "windows-sys 0.59.0",
  "winreg",
 ]
 
 [[package]]
 name = "tonfeder-oberflaeche"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "egui",
  "egui_extras",

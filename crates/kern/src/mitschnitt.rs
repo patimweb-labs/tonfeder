@@ -22,7 +22,7 @@ use tonfeder_domain::pausen;
 use crate::aec::Echounterdruecker;
 use crate::aufnahme::{Umrechner, TARGET_RATE};
 use crate::protokoll;
-use crate::system::{mikrofon_host, Systemton};
+use crate::system::{mikrofon_host, Systemton, SystemtonZiel};
 
 /// Eine Spur des Mitschnitts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,7 +261,9 @@ where
 pub struct Mitschnitt {
     mikro: Option<Mikrofon>,
     system: Option<Systemton>,
-    aec: Echounterdruecker,
+    /// Nur wenn Mikrofon und Systemton laufen (Gespräch); beim Mithören
+    /// gibt es nur eine Spur und nichts herauszurechnen.
+    aec: Option<Echounterdruecker>,
     mikro_gelesen: usize,
     system_gelesen: usize,
     mikro_fertig: Vec<f32>,
@@ -276,6 +278,17 @@ pub struct Mitschnitt {
     system_zuletzt_hoerbar: Option<Instant>,
     /// Lauteste Systemton-Probe des ganzen Gesprächs (dB, fürs Protokoll).
     system_spitze_db: f32,
+    /// Pegel der zuletzt angekommenen Proben (0…1, für die Welle).
+    pegel: f32,
+}
+
+/// Die eine Quelle beim Mithören.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Einzelquelle {
+    /// Ein Eingabegerät (`None` = Standard).
+    Mikrofon(Option<String>),
+    /// Der Systemton eines Ausgangs oder eines Programms.
+    Systemton(SystemtonZiel),
 }
 
 /// Ab diesem Spitzenpegel gilt Systemton als hörbar (−50 dB: leise Stimme in
@@ -311,15 +324,38 @@ impl Mitschnitt {
                 }
             }
         }
-        // AEC3 allokiert viel: auf einem Thread mit großem Stack bauen.
-        let aec = std::thread::Builder::new()
-            .stack_size(16 * 1024 * 1024)
-            .name("aec-neu".into())
-            .spawn(|| Echounterdruecker::neu(TARGET_RATE))
-            .context("AEC-Thread startet nicht")?
-            .join()
-            .map_err(|_| anyhow::anyhow!("AEC-Thread brach ab"))?;
-        Ok(Mitschnitt {
+        let aec = if mikro.is_some() && system.is_some() {
+            Some(aec_bauen()?)
+        } else {
+            None
+        };
+        Ok(Self::aus(mikro, system, aec, system_hinweis))
+    }
+
+    /// Startet genau eine Quelle (Mithören). Ein Systemton, der sich nicht
+    /// öffnen lässt, meldet sich wie ein Mikrofon über [`Mitschnitt::mikro_fehler`]
+    /// bzw. [`Mitschnitt::quelle_fehler`].
+    pub fn einzeln(quelle: &Einzelquelle) -> Result<Mitschnitt> {
+        match quelle {
+            Einzelquelle::Mikrofon(geraet) => {
+                let mikro = Mikrofon::starten(geraet.as_deref())?;
+                Ok(Self::aus(Some(mikro), None, None, None))
+            }
+            Einzelquelle::Systemton(ziel) => {
+                let system =
+                    Systemton::starten_mit(ziel.clone()).map_err(|f| anyhow::anyhow!(f))?;
+                Ok(Self::aus(None, Some(system), None, None))
+            }
+        }
+    }
+
+    fn aus(
+        mikro: Option<Mikrofon>,
+        system: Option<Systemton>,
+        aec: Option<Echounterdruecker>,
+        system_hinweis: Option<String>,
+    ) -> Mitschnitt {
+        Mitschnitt {
             mikro,
             system,
             aec,
@@ -335,7 +371,28 @@ impl Mitschnitt {
             start: Instant::now(),
             system_zuletzt_hoerbar: None,
             system_spitze_db: -120.0,
-        })
+            pegel: 0.0,
+        }
+    }
+
+    /// Ließ sich die Quelle nicht öffnen? Beim Mithören gibt es nur eine:
+    /// das Mikrofon oder den Systemton. Einmalig abholen.
+    ///
+    /// Nach [`Mitschnitt::takt`] aufrufen: der fängt einen ausgefallenen
+    /// Systemton ab und merkt sich den Grund.
+    pub fn quelle_fehler(&mut self) -> Option<String> {
+        if let Some(f) = self.mikro_fehler() {
+            return Some(f);
+        }
+        if self.mikro.is_none() && self.system.is_none() {
+            return self.system_hinweis.take();
+        }
+        None
+    }
+
+    /// Pegel der zuletzt angekommenen Proben, 0…1 (wie beim Diktat).
+    pub fn pegel(&self) -> f32 {
+        self.pegel
     }
 
     /// Ließ sich das Mikrofon nicht öffnen? Einmalig abholen.
@@ -385,6 +442,12 @@ impl Mitschnitt {
             protokoll!("mitschnitt: Systemton ausgefallen: {f}");
             self.system_hinweis = Some(f);
             self.system = None;
+            // Ohne Referenz nichts mehr herausrechnen: was die AEC noch hält,
+            // geht ans Mikrofon, danach läuft es unverändert durch.
+            if let Some(mut aec) = self.aec.take() {
+                let rest = aec.abschliessen(&[]);
+                self.mikro_fertig.extend_from_slice(&rest);
+            }
         }
         let mic_neu = self
             .mikro
@@ -398,6 +461,15 @@ impl Mitschnitt {
             .map(|s| s.stueck(self.system_gelesen))
             .unwrap_or_default();
         self.system_gelesen += sys_neu.len();
+        let fuer_pegel = if self.mikro.is_some() {
+            &mic_neu
+        } else {
+            &sys_neu
+        };
+        if !fuer_pegel.is_empty() {
+            let n = fuer_pegel.len();
+            self.pegel = crate::aufnahme::pegel(&fuer_pegel[n.saturating_sub(1280)..]);
+        }
         if !sys_neu.is_empty() {
             let db = crate::system::spitze_db(&sys_neu);
             self.system_spitze_db = self.system_spitze_db.max(db);
@@ -410,19 +482,20 @@ impl Mitschnitt {
         // verankert (Referenz-Probe 0 gegen Mikrofon-Probe 0).
         let mic_t0 = self.mikro.as_ref().and_then(|m| m.start());
         let ref_t0 = self.system.as_ref().and_then(|s| s.start());
-        if let (Some(mic_t0), Some(ref_t0)) = (mic_t0, ref_t0) {
-            self.aec
-                .verankern(crate::aec::ref_minus_mic(mic_t0, ref_t0, TARGET_RATE));
+        if let (Some(aec), Some(mic_t0), Some(ref_t0)) = (self.aec.as_mut(), mic_t0, ref_t0) {
+            aec.verankern(crate::aec::ref_minus_mic(mic_t0, ref_t0, TARGET_RATE));
         }
 
-        if self.system.is_some() {
+        if let Some(aec) = self.aec.as_mut() {
             // Echo herausrechnen: Mikrofon minus Systemton, beide Ströme in
             // Reihenfolge abgeglichen (siehe `Echounterdruecker::stroeme`).
-            let bereinigt = self.aec.stroeme(&mic_neu, &sys_neu);
+            let bereinigt = aec.stroeme(&mic_neu, &sys_neu);
             self.mikro_fertig.extend_from_slice(&bereinigt);
-            self.system_fertig.extend_from_slice(&sys_neu);
         } else {
             self.mikro_fertig.extend_from_slice(&mic_neu);
+        }
+        if self.system.is_some() {
+            self.system_fertig.extend_from_slice(&sys_neu);
         }
 
         schneiden(
@@ -447,14 +520,12 @@ impl Mitschnitt {
     /// Beendet beide Spuren und schließt die offenen Reste als Abschnitte ab.
     pub fn beenden(mut self) -> Vec<Segment> {
         let mut aus = Vec::new();
-        let hatte_systemton = self.system.is_some();
         // Sobald beide Anker da sind, wird die Zuordnung verankert (falls
         // `takt` nie mit beiden Strömen lief).
         let mic_t0 = self.mikro.as_ref().and_then(|m| m.start());
         let ref_t0 = self.system.as_ref().and_then(|s| s.start());
-        if let (Some(mic_t0), Some(ref_t0)) = (mic_t0, ref_t0) {
-            self.aec
-                .verankern(crate::aec::ref_minus_mic(mic_t0, ref_t0, TARGET_RATE));
+        if let (Some(aec), Some(mic_t0), Some(ref_t0)) = (self.aec.as_mut(), mic_t0, ref_t0) {
+            aec.verankern(crate::aec::ref_minus_mic(mic_t0, ref_t0, TARGET_RATE));
         }
         let sys_rest = match self.system.take() {
             Some(s) => {
@@ -477,12 +548,12 @@ impl Mitschnitt {
             }
             None => Vec::new(),
         };
-        if hatte_systemton {
+        if let Some(aec) = self.aec.as_mut() {
             // Der letzte Mikrofon-Rest läuft noch durch die AEC: einspeisen,
             // dann mit der letzten Referenz alles Wartende durchschieben.
-            let vor = self.aec.stroeme(&mic_rest, &[]);
+            let vor = aec.stroeme(&mic_rest, &[]);
             self.mikro_fertig.extend_from_slice(&vor);
-            let nach = self.aec.abschliessen(&sys_rest);
+            let nach = aec.abschliessen(&sys_rest);
             self.mikro_fertig.extend_from_slice(&nach);
         } else {
             self.mikro_fertig.extend_from_slice(&mic_rest);
@@ -503,6 +574,17 @@ impl Mitschnitt {
         );
         aus
     }
+}
+
+/// AEC3 allokiert viel: auf einem Thread mit großem Stack bauen.
+fn aec_bauen() -> Result<Echounterdruecker> {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .name("aec-neu".into())
+        .spawn(|| Echounterdruecker::neu(TARGET_RATE))
+        .context("AEC-Thread startet nicht")?
+        .join()
+        .map_err(|_| anyhow::anyhow!("AEC-Thread brach ab"))
 }
 
 /// Kürzt den letzten Rest einer Spur auf die Sprache und hängt ihn als

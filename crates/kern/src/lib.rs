@@ -12,6 +12,7 @@ pub mod gespraeche;
 pub mod laden;
 pub mod mcp;
 pub mod mitschnitt;
+pub mod mitschriften;
 pub mod pfade;
 pub mod protokoll;
 pub mod speicher;
