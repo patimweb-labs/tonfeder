@@ -2107,6 +2107,13 @@ impl App {
                 self.sichern();
                 self.mcp_anwenden();
             }
+            Aktion::McpAdresseKopieren => {
+                if let Some(adresse) = self.m.mcp.adresse() {
+                    if system::kopieren(adresse) {
+                        self.hinweis("Adresse kopiert");
+                    }
+                }
+            }
             Aktion::McpBefehlKopieren => {
                 let befehl = tonfeder_domain::mcp::claude_befehl(
                     tonfeder_domain::mcp::PORT,
