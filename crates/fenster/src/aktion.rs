@@ -85,6 +85,8 @@ pub enum Aktion {
     GespraecheBehaltenTage(Option<u32>),
     /// Lokalen MCP-Server an- oder abschalten.
     McpAn(bool),
+    /// Die Adresse des laufenden Servers in die Zwischenablage.
+    McpAdresseKopieren,
     /// Befehl für Claude Code (mit Token) in die Zwischenablage.
     McpBefehlKopieren,
     /// Nur das Token in die Zwischenablage (z. B. für quiver).

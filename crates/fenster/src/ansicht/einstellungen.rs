@@ -816,10 +816,24 @@ fn mcp(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
                 McpStatus::Laeuft { adresse } => (adresse.clone(), f.text_muted),
                 McpStatus::Fehler(t) => (t.clone(), f.warnung_normal),
             };
+            let laeuft = m.mcp.adresse().is_some();
             zeile(ui, f, true, "Adresse", |ui| {
+                // Rechts nach links: der Knopf ganz rechts, die Adresse davor.
+                if laeuft
+                    && knopf(
+                        ui,
+                        f,
+                        Knopfart::GeistKlein,
+                        Some(Icon::Kopieren),
+                        "Adresse kopieren",
+                        true,
+                    )
+                    .clicked()
+                {
+                    a.push(Aktion::McpAdresseKopieren);
+                }
                 ui.label(egui::RichText::new(text).font(schrift(12.5)).color(farbe));
             });
-            let laeuft = matches!(m.mcp, McpStatus::Laeuft { .. });
             zeile(ui, f, true, "Token", |ui| {
                 if knopf(ui, f, Knopfart::GeistKlein, None, "Neues Token", m.einstellungen.mcp_an)
                     .clicked()

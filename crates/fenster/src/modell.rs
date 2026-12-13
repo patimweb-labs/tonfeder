@@ -132,6 +132,31 @@ pub enum McpStatus {
     Fehler(String),
 }
 
+impl McpStatus {
+    /// Die Adresse, unter der der Server gerade lauscht; sonst nichts.
+    pub fn adresse(&self) -> Option<&str> {
+        match self {
+            McpStatus::Laeuft { adresse } => Some(adresse),
+            McpStatus::Aus | McpStatus::Fehler(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::McpStatus;
+
+    #[test]
+    fn adresse_nur_wenn_er_laeuft() {
+        let laeuft = McpStatus::Laeuft {
+            adresse: "http://127.0.0.1:29813/mcp".into(),
+        };
+        assert_eq!(laeuft.adresse(), Some("http://127.0.0.1:29813/mcp"));
+        assert_eq!(McpStatus::Aus.adresse(), None);
+        assert_eq!(McpStatus::Fehler("Port belegt".into()).adresse(), None);
+    }
+}
+
 /// Stand des Selbst-Aktualisierens (nach dem Muster von mcp-quiver).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum UpdateLage {

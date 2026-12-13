@@ -48,6 +48,9 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.6.2" date="2026-12-13">
+      <description><p>Settings: a "Copy address" button next to the address of the local MCP server, for clients that only need the URL.</p></description>
+    </release>
     <release version="0.6.1" date="2026-12-13">
       <description><p>A new, quieter sound at the start and end of a recording, the same on macOS, Windows and Linux. The tray icon is now the Tonfeder feather: white in dark mode, black in light mode. Windows: conversations no longer lose the last half second of system audio when they end.</p></description>
     </release>
