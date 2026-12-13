@@ -1674,13 +1674,6 @@ fn nach_vorn(id: &str) -> bool {
     false
 }
 
-pub fn ton(start: bool) {
-    let name = if start { "Tink" } else { "Pop" };
-    if let Some(t) = objc2_app_kit::NSSound::soundNamed(&NSString::from_str(name)) {
-        t.play();
-    }
-}
-
 pub fn beim_anmelden() -> bool {
     use objc2_service_management::{SMAppService, SMAppServiceStatus};
     // SAFETY: einfache Abfrage des eigenen Anmeldeobjekts.

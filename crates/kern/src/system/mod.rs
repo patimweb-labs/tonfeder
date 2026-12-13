@@ -2,6 +2,7 @@
 //! Funktionen auf; `cfg` steht hier und nirgends sonst.
 
 use tonfeder_domain::einstellungen::{Einfuegen, Taste};
+use tonfeder_domain::klang::{self, Hinweis};
 use tonfeder_domain::ptt::Ereignis;
 
 #[cfg(target_os = "linux")]
@@ -126,7 +127,7 @@ fn als_ausgabe(host: cpal::HostId, b: &cpal::DeviceDescription) -> bool {
     }
 }
 
-/// Die wählbaren Ausgabegeräte (Anzeigenamen), eindeutig und sortiert — für
+/// Die wählbaren Ausgabegeraete (Anzeigenamen), eindeutig und sortiert — für
 /// den Echo-Filter: nur was über dieses Gerät läuft, wird aus dem Mikrofon
 /// herausgerechnet. `None` („Standardausgabe“) steht in der Oberfläche davor.
 pub fn ausgabegeraete() -> Vec<String> {
@@ -136,7 +137,7 @@ pub fn ausgabegeraete() -> Vec<String> {
         .collect()
 }
 
-/// Ausgabegeräte mit Handle, wie [`mikrofone`] für Eingaben.
+/// Ausgabegeraete mit Handle, wie [`mikrofone`] für Eingaben.
 fn ausgabegeraete_mit_geraet() -> Vec<(String, cpal::Device)> {
     use cpal::traits::{DeviceTrait, HostTrait};
     let host = mikrofon_host();
@@ -160,7 +161,7 @@ fn ausgabegeraete_mit_geraet() -> Vec<(String, cpal::Device)> {
         .collect()
 }
 
-/// Das Ausgabegerät mit diesem Anzeigenamen, frisch beim Host gesucht (nach
+/// Das Ausgabegeraet mit diesem Anzeigenamen, frisch beim Host gesucht (nach
 /// einem Gerätewechsel sind alte Handles ungültig).
 pub fn ausgabegeraet_suchen(name: &str) -> Option<cpal::Device> {
     ausgabegeraete_mit_geraet()
@@ -363,9 +364,78 @@ pub fn laufende_apps() -> Vec<(String, String)> {
     plattform::laufende_apps()
 }
 
-/// Ein kurzer Ton bei Start (`true`) und Stopp einer Aufnahme.
+/// Ein kurzer, leiser Ton bei Start (`true`) und Stopp einer Aufnahme — auf
+/// jedem System derselbe ([`tonfeder_domain::klang`]), über die
+/// Standardausgabe gespielt. Kehrt sofort zurück; Fehler werden nur
+/// protokolliert (dann bleibt es eben still).
 pub fn ton(start: bool) {
-    plattform::ton(start)
+    let hinweis = if start { Hinweis::Start } else { Hinweis::Ende };
+    let faden = std::thread::Builder::new()
+        .name("tonfeder-klang".into())
+        .spawn(move || {
+            if let Err(f) = klang_spielen(hinweis) {
+                crate::protokoll!("klang: {f}");
+            }
+        });
+    if let Err(f) = faden {
+        crate::protokoll!("klang: kein Faden ({f})");
+    }
+}
+
+/// Spielt den Hinweis auf der Standardausgabe und wartet, bis er verklungen ist.
+fn klang_spielen(hinweis: Hinweis) -> Result<(), String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    let geraet = mikrofon_host()
+        .default_output_device()
+        .ok_or("kein Ausgabegeraet")?;
+    let config = geraet.default_output_config().map_err(|e| e.to_string())?;
+    let kanaele = (config.channels() as usize).max(1);
+    let proben = Arc::new(klang::proben(hinweis, config.sample_rate()));
+    let sc: cpal::StreamConfig = config.into();
+    macro_rules! bauen {
+        ($t:ty) => {{
+            let proben = proben.clone();
+            let mut pos = 0usize;
+            geraet
+                .build_output_stream(
+                    sc.clone(),
+                    move |d: &mut [$t], _| klang_fuellen(d, kanaele, &proben, &mut pos),
+                    |f: cpal::Error| crate::protokoll!("klang: Stromfehler {f}"),
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        }};
+    }
+    let strom = match config.sample_format() {
+        cpal::SampleFormat::F32 => bauen!(f32),
+        cpal::SampleFormat::I16 => bauen!(i16),
+        cpal::SampleFormat::I32 => bauen!(i32),
+        cpal::SampleFormat::U16 => bauen!(u16),
+        cpal::SampleFormat::I8 => bauen!(i8),
+        cpal::SampleFormat::U8 => bauen!(u8),
+        f => return Err(format!("Audioformat {f:?} nicht unterstützt")),
+    }?;
+    strom.play().map_err(|e| e.to_string())?;
+    // Klang plus Puffer des Geräts, dann den Strom schließen.
+    std::thread::sleep(Duration::from_millis(klang::LAENGE_MS as u64 + 250));
+    drop(strom);
+    Ok(())
+}
+
+/// Schreibt die nächsten Proben des Klangs in alle Kanäle, danach Stille.
+fn klang_fuellen<T: SizedSample + FromSample<f32>>(
+    daten: &mut [T],
+    kanaele: usize,
+    proben: &[f32],
+    pos: &mut usize,
+) {
+    for rahmen in daten.chunks_mut(kanaele) {
+        let v = proben.get(*pos).copied().unwrap_or(0.0);
+        *pos += 1;
+        for k in rahmen.iter_mut() {
+            *k = T::from_sample(v);
+        }
+    }
 }
 
 /// Mit verstecktem Fenster verschwindet Tonfeder aus dem Dock und lebt nur in
@@ -762,7 +832,7 @@ impl Systemton {
         Self::starten_fuer(None)
     }
 
-    /// Wie [`Systemton::starten`], aber nur auf dem gewählten Ausgabegerät
+    /// Wie [`Systemton::starten`], aber nur auf dem gewählten Ausgabegeraet
     /// (`None` = Standardausgabe). Fehlt das Gerät, nimmt es die
     /// Standardausgabe und vermerkt das im Protokoll (wie beim Mikrofon-Ersatz).
     pub fn starten_fuer(geraet: Option<&str>) -> Result<Systemton, String> {

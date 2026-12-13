@@ -614,27 +614,6 @@ pub fn laufende_apps() -> Vec<(String, String)> {
     Vec::new()
 }
 
-pub fn ton(start: bool) {
-    let datei = if start {
-        "device-added.oga"
-    } else {
-        "complete.oga"
-    };
-    let pfad = format!("/usr/share/sounds/freedesktop/stereo/{datei}");
-    let Some(name) = ["paplay", "pw-play"]
-        .into_iter()
-        .find(|n| finden(n).is_some())
-    else {
-        return;
-    };
-    let _ = befehl(name)
-        .arg(pfad)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-}
-
 /// Öffnet eine Datei oder einen Ordner mit dem Standardprogramm des Hosts.
 pub fn oeffnen(pfad: &std::path::Path) {
     let _ = befehl("xdg-open").arg(pfad).spawn();
