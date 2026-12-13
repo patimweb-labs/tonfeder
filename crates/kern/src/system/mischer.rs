@@ -6,7 +6,7 @@
 //! Rein und ohne Geräte: die Plattform liefert Proben mit Anker, der Mischer
 //! legt sie über die Anker auf eine gemeinsame Zeitachse und summiert.
 
-#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#![cfg_attr(target_os = "macos", allow(dead_code))]
 
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -89,6 +89,7 @@ impl Mischer {
     }
 
     /// Quelle `i` liefert nicht mehr (Fehler, Gerät weg).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     pub fn quelle_aus(&mut self, i: usize) {
         if let Some(q) = self.quellen.get_mut(i) {
             q.aus = true;

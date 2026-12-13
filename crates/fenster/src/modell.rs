@@ -7,6 +7,7 @@ use std::collections::{HashSet, VecDeque};
 use tonfeder_domain::einstellungen::Einstellungen;
 use tonfeder_domain::gespraech::Gespraech;
 use tonfeder_domain::katalog::{self, Modell as KModell, Motor};
+use tonfeder_domain::mithoeren::{Mitschrift, Programm};
 use tonfeder_domain::verlauf::Verlauf;
 
 /// Balken der Pegelanzeige.
@@ -85,6 +86,23 @@ pub enum Bereich {
     #[default]
     Diktate,
     Gespraeche,
+    /// Eine Quelle fortlaufend mitschreiben.
+    Mithoeren,
+}
+
+/// Zustand des Bereichs „Mithören“: die gezeigte Mitschrift und ob gerade
+/// zugehört wird. Pausieren lässt die Mitschrift stehen; der Knopf hängt an.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Mithoeren {
+    /// Die gezeigte Mitschrift. Leer und ohne Kennung, solange nichts
+    /// mitgeschrieben wurde (dann liegt sie auch nicht auf der Platte).
+    pub mitschrift: Mitschrift,
+    /// Es wird gerade zugehört.
+    pub laeuft: bool,
+    /// Abschnitte, die gerade erkannt werden: (Beginn, Ende) in ms.
+    pub offen: Vec<(u64, u64)>,
+    /// Der Titel wird gerade bearbeitet.
+    pub titel_bearbeiten: bool,
 }
 
 /// Zustand des Gesprächs-Bereichs.
@@ -139,6 +157,61 @@ impl McpStatus {
             McpStatus::Laeuft { adresse } => Some(adresse),
             McpStatus::Aus | McpStatus::Fehler(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod mithoeren_tests {
+    use super::*;
+    use tonfeder_domain::einstellungen::Einstellungen;
+    use tonfeder_domain::verlauf::Verlauf;
+
+    fn modell() -> Modell {
+        let mut m = Modell::neu(
+            Plattform::Linux,
+            Motor::Onnx,
+            Einstellungen::default(),
+            Verlauf::default(),
+        );
+        m.status = MotorStatus::Bereit;
+        m
+    }
+
+    #[test]
+    fn mithoeren_startet_nur_ohne_andere_aufnahme() {
+        let mut m = modell();
+        assert!(m.mithoeren_startbar());
+        m.bildschirm_aufnahme = true;
+        assert!(!m.mithoeren_startbar());
+        m.bildschirm_aufnahme = false;
+        m.gespraech = GespraechZustand::Laeuft(GespraechLauf {
+            gespraech: Default::default(),
+            systemton: false,
+            systemton_hinweis: None,
+            offen: Vec::new(),
+            systemton_hoerbar: false,
+        });
+        assert!(!m.mithoeren_startbar());
+        assert!(m.nimmt_auf());
+        m.gespraech = GespraechZustand::Start;
+        m.status = MotorStatus::Fehlt;
+        assert!(!m.mithoeren_startbar());
+    }
+
+    #[test]
+    fn laufendes_mithoeren_sperrt_den_modellwechsel_und_zaehlt_als_aufnahme() {
+        let mut m = modell();
+        assert!(!m.nimmt_auf());
+        m.mithoeren.laeuft = true;
+        assert!(m.beschaeftigt());
+        assert!(m.nimmt_auf());
+    }
+
+    #[test]
+    fn uhr_zeigt_die_gehoerte_zeit() {
+        let mut m = modell();
+        m.mithoeren.mitschrift.dauer = 125_000;
+        assert_eq!(m.mithoeren_uhr(), "02:05");
     }
 }
 
@@ -200,6 +273,9 @@ pub enum Offen {
     VerlaufLeeren,
     ModellLoeschen(&'static str),
     GespraechLoeschen,
+    /// Quelle für „Mithören“ wählen.
+    MithoerenQuelle,
+    MitschriftLoeschen,
     /// Teilnehmer des Gesprächs benennen und zusammenlegen.
     Teilnehmer,
     Einstellungen(Reiter),
@@ -342,6 +418,12 @@ pub struct Modell {
     pub gespraech_mikrofon_ich: bool,
     /// Warum der Systemton nicht verfügbar ist (z. B. macOS < 14.2).
     pub systemton_hinweis: Option<String>,
+    /// Gespeicherte Mitschriften, neueste zuerst.
+    pub mitschriften: Vec<Mitschrift>,
+    /// Zustand des Bereichs „Mithören“.
+    pub mithoeren: Mithoeren,
+    /// Programme, die gerade Ton abspielen (Quellen für „Mithören“).
+    pub programme: Vec<Programm>,
     /// Stand des lokalen MCP-Servers.
     pub mcp: McpStatus,
     /// Die laufende Fassung.
@@ -401,6 +483,9 @@ impl Modell {
             gespraech_titel_bearbeiten: false,
             gespraech_mikrofon_ich: true,
             systemton_hinweis: tonfeder_kern::system::systemton_hinweis().map(str::to_string),
+            mitschriften: Vec::new(),
+            mithoeren: Mithoeren::default(),
+            programme: Vec::new(),
             mcp: McpStatus::default(),
             version: env!("CARGO_PKG_VERSION"),
             update: UpdateLage::default(),
@@ -453,7 +538,28 @@ impl Modell {
     }
 
     pub fn beschaeftigt(&self) -> bool {
-        self.bildschirm_aufnahme || self.erkennt
+        self.bildschirm_aufnahme || self.erkennt || self.mithoeren.laeuft
+    }
+
+    /// Läuft gerade irgendeine Aufnahme (Diktat, Gespräch, Mithören)? Dann
+    /// startet keine zweite.
+    pub fn nimmt_auf(&self) -> bool {
+        self.bildschirm_aufnahme
+            || self.mithoeren.laeuft
+            || matches!(self.gespraech, GespraechZustand::Laeuft(_))
+    }
+
+    /// Darf „Mithören“ jetzt starten?
+    pub fn mithoeren_startbar(&self) -> bool {
+        self.bereit()
+            && !self.erkennt
+            && !self.bildschirm_aufnahme
+            && !matches!(self.gespraech, GespraechZustand::Laeuft(_))
+    }
+
+    /// Gehörte Zeit der gezeigten Mitschrift als Uhr.
+    pub fn mithoeren_uhr(&self) -> String {
+        tonfeder_domain::mithoeren::mm_ss(self.mithoeren.mitschrift.dauer)
     }
 
     pub fn sprache(&self) -> &'static katalog::Sprache {

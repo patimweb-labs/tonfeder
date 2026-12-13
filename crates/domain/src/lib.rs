@@ -8,6 +8,7 @@ pub mod gespraech;
 pub mod katalog;
 pub mod klang;
 pub mod mcp;
+pub mod mithoeren;
 pub mod pausen;
 pub mod ptt;
 pub mod text;

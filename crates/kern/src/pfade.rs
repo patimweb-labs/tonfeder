@@ -106,6 +106,11 @@ pub fn gespraeche() -> PathBuf {
     daten().join("Gespraeche")
 }
 
+/// Mitschriften des Bereichs „Mithören“.
+pub fn mitschriften() -> PathBuf {
+    daten().join("Mitschriften")
+}
+
 /// Einstellungen. Die Swift-Fassung nutzte UserDefaults; hier eine JSON-Datei.
 pub fn einstellungen() -> PathBuf {
     if portabel().is_some() {

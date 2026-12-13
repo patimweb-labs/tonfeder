@@ -4942,6 +4942,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-service-management",
+ "pipewire",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -4955,6 +4956,8 @@ dependencies = [
  "unicode-segmentation",
  "ureq",
  "uuid",
+ "windows",
+ "windows-core",
  "windows-sys 0.59.0",
  "winreg",
 ]

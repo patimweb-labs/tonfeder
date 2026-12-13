@@ -516,6 +516,8 @@ pub struct Einstellungen {
     pub mcp_token: String,
     /// Neue Fassungen im Leerlauf selbst einspielen (wie mcp-quiver).
     pub auto_update: bool,
+    /// Wem der Bereich „Mithören“ zuhört.
+    pub mithoeren_quelle: crate::mithoeren::Quelle,
 }
 
 impl Default for Einstellungen {
@@ -546,6 +548,7 @@ impl Default for Einstellungen {
             mcp_an: true,
             mcp_token: String::new(),
             auto_update: true,
+            mithoeren_quelle: crate::mithoeren::Quelle::default(),
         }
     }
 }

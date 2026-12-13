@@ -4,6 +4,7 @@
 use tonfeder_domain::einstellungen::Einstellungen;
 use tonfeder_domain::gespraech::{self, Abschnitt, Gespraech, ANDERE, ICH};
 use tonfeder_domain::katalog::{self, Motor};
+use tonfeder_domain::mithoeren::{Mitschrift, Programm, Quelle};
 use tonfeder_domain::verlauf::{Eintrag, Verlauf, APPLE_EPOCHE};
 
 use crate::modell::{
@@ -250,6 +251,45 @@ pub fn szenen(plattform: Plattform, motor: Motor) -> Vec<(&'static str, Modell, 
     let mut teilnehmer = schmal.clone();
     teilnehmer.offen = Offen::Teilnehmer;
 
+    // Mithören: leer, läuft mit offenem Absatz, pausiert (dunkel), Quellenwahl.
+    let chrome = Programm {
+        kennung: "com.google.Chrome".into(),
+        name: "Google Chrome".into(),
+    };
+    let mut mith_basis = basis.clone();
+    mith_basis.bereich = Bereich::Mithoeren;
+    mith_basis.programme = vec![
+        chrome.clone(),
+        Programm {
+            kennung: "com.spotify.client".into(),
+            name: "Spotify".into(),
+        },
+    ];
+    mith_basis.mitschriften = vec![mitschrift_bsp(jetzt as u64), {
+        let mut m = mitschrift_bsp(jetzt as u64 - 86_400);
+        m.id = "M2".into();
+        m.titel = "Podcast: Rust in Produktion".into();
+        m.quelle = "Spotify".into();
+        m.dauer = 2_712_000;
+        m
+    }];
+    let mut mith_leer = mith_basis.clone();
+    mith_leer.mitschriften.clear();
+    mith_leer.pegel = vec![0.0; BALKEN].into();
+    let mut mith_lauf = mith_basis.clone();
+    mith_lauf.einstellungen.mithoeren_quelle = Quelle::Programm(chrome);
+    mith_lauf.mithoeren.mitschrift = mitschrift_bsp(jetzt as u64);
+    mith_lauf.mithoeren.laeuft = true;
+    mith_lauf.mithoeren.offen = vec![(64_000, 67_000)];
+    mith_lauf.bildschirm_aufnahme = false;
+    mith_lauf.pegel = welle(1.3).into();
+    let mut mith_pause = mith_lauf.clone();
+    mith_pause.mithoeren.laeuft = false;
+    mith_pause.mithoeren.offen.clear();
+    mith_pause.pegel = welle(0.4).into();
+    let mut mith_quelle = mith_pause.clone();
+    mith_quelle.offen = Offen::MithoerenQuelle;
+
     let mut liste = vec![
         ("01-bereit", bereit, false),
         ("02-fertig", fertig.clone(), false),
@@ -284,6 +324,12 @@ pub fn szenen(plattform: Plattform, motor: Motor) -> Vec<(&'static str, Modell, 
         ("30-gespraech-laeuft-schmal", schmal_lauf, true),
         ("31-gespraech-teilnehmer-schmal", teilnehmer, true),
         ("32-einstellungen-mcp", einst_mcp, false),
+        ("37-mithoeren-leer", mith_leer, false),
+        ("38-mithoeren-laeuft", mith_lauf.clone(), false),
+        ("39-mithoeren-laeuft-dunkel", mith_lauf, true),
+        ("40-mithoeren-pause-dunkel", mith_pause, true),
+        ("41-mithoeren-quelle", mith_quelle.clone(), false),
+        ("42-mithoeren-quelle-dunkel", mith_quelle, true),
         ("33-einstellungen-mcp-fehler-dunkel", einst_mcp_fehler, true),
         ("34-einstellungen-update", einst_update, false),
         (
@@ -351,4 +397,24 @@ fn gespraech_bsp() -> Gespraech {
         sprecher: gespraech::standard_sprecher(),
         ..Default::default()
     }
+}
+
+/// Eine Mitschrift eines Webinars im Browser.
+fn mitschrift_bsp(beginn: u64) -> Mitschrift {
+    let mut m = Mitschrift::neu(
+        "M1".into(),
+        beginn,
+        "Webinar: Barrierefreie Formulare".into(),
+    );
+    m.quelle = "Google Chrome".into();
+    m.dauer = 68_000;
+    for (s, e, t) in [
+        (0, 9_000, "Herzlich willkommen zum Webinar. Heute geht es darum, wie Formulare für alle bedienbar werden – mit Tastatur, Screenreader und auf kleinen Bildschirmen."),
+        (9_500, 24_000, "Der wichtigste Punkt zuerst: Jedes Feld braucht ein sichtbares Label. Ein Platzhalter allein reicht nicht, denn er verschwindet, sobald man tippt."),
+        (25_000, 41_000, "Fehlermeldungen gehören direkt an das Feld und müssen auch vorgelesen werden. Ein roter Rahmen allein sagt einem Screenreader gar nichts."),
+        (42_000, 63_000, "Und schließlich die Reihenfolge: Wer nur mit der Tabulatortaste arbeitet, sollte das Formular in derselben Reihenfolge erleben, in der man es liest."),
+    ] {
+        m.hinzufuegen(s, e, t);
+    }
+    m
 }

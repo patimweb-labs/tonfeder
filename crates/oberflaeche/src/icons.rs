@@ -29,6 +29,9 @@ pub enum Icon {
     Maximieren,
     Laden,
     Personen,
+    Lautsprecher,
+    Programm,
+    Ohr,
 }
 
 impl Icon {
@@ -57,6 +60,9 @@ impl Icon {
             Icon::Maximieren => egui::include_image!("../icons/maximize-2.svg"),
             Icon::Laden => egui::include_image!("../icons/arrow-down-to-line.svg"),
             Icon::Personen => egui::include_image!("../icons/users.svg"),
+            Icon::Lautsprecher => egui::include_image!("../icons/volume-2.svg"),
+            Icon::Programm => egui::include_image!("../icons/app-window.svg"),
+            Icon::Ohr => egui::include_image!("../icons/ear.svg"),
         }
     }
 
