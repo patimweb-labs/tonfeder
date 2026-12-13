@@ -48,6 +48,9 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.6.1" date="2026-12-13">
+      <description><p>A new, quieter sound at the start and end of a recording, the same on macOS, Windows and Linux. The tray icon is now the Tonfeder feather: white in dark mode, black in light mode. Windows: conversations no longer lose the last half second of system audio when they end.</p></description>
+    </release>
     <release version="0.6.0" date="2026-12-11">
       <description><p>Tonfeder updates itself: it checks GitHub, verifies the package against SHA256SUMS, tests the new version and swaps it in, automatically only while nothing is being recorded. If the new version does not start, the old one comes back. Works for the macOS app, the per-user MSI, the portable ZIP and the AppImage.</p></description>
     </release>

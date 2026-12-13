@@ -6,6 +6,7 @@ pub mod aktualisierung;
 pub mod einstellungen;
 pub mod gespraech;
 pub mod katalog;
+pub mod klang;
 pub mod mcp;
 pub mod pausen;
 pub mod ptt;

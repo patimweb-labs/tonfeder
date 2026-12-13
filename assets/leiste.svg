@@ -1,0 +1,19 @@
+<!-- Symbol für Menüleiste/Infobereich: die Feder aus icon.svg als Silhouette.
+     PNGs neu erzeugen:
+     magick -background none -density 96 assets/leiste.svg -trim +repage -resize 38x38 -gravity center -extent 44x44 packaging/icons/leiste.png
+     magick packaging/icons/leiste.png -channel RGB -negate +channel packaging/icons/leiste-weiss.png -->
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+ <defs>
+  <mask id="schlitze" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+   <rect width="1024" height="1024" fill="#fff"/>
+   <g stroke="#000" stroke-width="44" stroke-linecap="round" fill="none">
+    <path d="M 530 300 L 640 228"/><path d="M 530 420 L 660 336"/>
+    <path d="M 494 360 L 380 290"/>
+   </g>
+  </mask>
+ </defs>
+ <g transform="rotate(35 512 470)">
+  <path d="M 512 130 C 670 240 680 530 548 650 L 512 700 L 476 650 C 344 530 354 240 512 130 Z" fill="#000" mask="url(#schlitze)"/>
+  <path d="M 512 560 L 512 860" stroke="#000" stroke-width="40" stroke-linecap="round"/>
+ </g>
+</svg>

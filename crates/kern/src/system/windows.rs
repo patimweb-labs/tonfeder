@@ -13,7 +13,6 @@ use tonfeder_domain::einstellungen::{Einfuegen, Taste};
 use tonfeder_domain::ptt::Ereignis;
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
@@ -1469,23 +1468,6 @@ pub fn ortsversatz() -> i64 {
     // `Bias` ist die Differenz in Minuten von Ortszeit zu UTC (UTC = Ort + Bias),
     // der Versatz von UTC zur Ortszeit ist also −(Bias + Zusatz).
     -i64::from(info.Bias + zusatz) * 60
-}
-
-pub fn ton(start: bool) {
-    let name = if start {
-        "SystemNotification"
-    } else {
-        "SystemAsterisk"
-    };
-    let breit: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: `breit` ist nullterminiert; Systemklang über Alias.
-    unsafe {
-        PlaySoundW(
-            breit.as_ptr(),
-            std::ptr::null_mut(),
-            SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
-        );
-    }
 }
 
 fn autostart_schluessel() -> Result<winreg::RegKey, String> {

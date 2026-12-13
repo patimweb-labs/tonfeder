@@ -1,6 +1,10 @@
 //! Das Symbol in der Menüleiste (macOS) bzw. im Infobereich (Linux, über
 //! StatusNotifierItem): Aufnahme starten/stoppen, Fenster zeigen, Beenden.
 //! So läuft Tonfeder mit geschlossenem Fenster weiter.
+//!
+//! Das Symbol ist die Feder: auf dem Mac eine Vorlage, die das System passend
+//! zur Menüleiste färbt; sonst schwarz im hellen und weiß im dunklen Modus
+//! ([`Leiste::dunkel_setzen`]).
 
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -17,8 +21,21 @@ pub enum LeistenBefehl {
     Beenden,
 }
 
+/// Die Feder, schwarz (hell) und weiß (dunkel), je 44 × 44 px.
+const FEDER_SCHWARZ: &[u8] = include_bytes!("../../../../packaging/icons/leiste.png");
+const FEDER_WEISS: &[u8] = include_bytes!("../../../../packaging/icons/leiste-weiss.png");
+
+fn feder(dunkel: bool) -> Option<Icon> {
+    let daten = if dunkel { FEDER_WEISS } else { FEDER_SCHWARZ };
+    let bild = image::load_from_memory(daten).ok()?.into_rgba8();
+    let (b, h) = bild.dimensions();
+    Icon::from_rgba(bild.into_raw(), b, h).ok()
+}
+
 pub struct Leiste {
-    _symbol: TrayIcon,
+    symbol: TrayIcon,
+    /// Zuletzt gesetzte Farbe (`true` = weiße Feder).
+    dunkel: bool,
     aufnahme: MenuItem,
     ids: [MenuId; 3],
     ereignisse: Receiver<MenuId>,
@@ -27,12 +44,7 @@ pub struct Leiste {
 impl Leiste {
     /// Muss auf dem Haupt-Thread laufen, während die Ereignisschleife läuft.
     pub fn neu(wecken: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
-        let bild =
-            image::load_from_memory(include_bytes!("../../../../packaging/icons/leiste.png"))
-                .ok()?
-                .into_rgba8();
-        let (b, h) = bild.dimensions();
-        let icon = Icon::from_rgba(bild.into_raw(), b, h).ok()?;
+        let icon = feder(false)?;
         let aufnahme = MenuItem::new("Aufnahme starten", true, None);
         let zeigen = MenuItem::new("Tonfeder zeigen", true, None);
         let beenden = MenuItem::new("Tonfeder beenden", true, None);
@@ -68,11 +80,27 @@ impl Leiste {
             beenden.id().clone(),
         ];
         Some(Self {
-            _symbol: symbol,
+            symbol,
+            dunkel: false,
             aufnahme,
             ids,
             ereignisse,
         })
+    }
+
+    /// Färbt die Feder zum Modus des Systems: weiß bei dunkel, sonst schwarz.
+    /// Auf dem Mac färbt das System die Vorlage selbst — dort ohne Wirkung.
+    pub fn dunkel_setzen(&mut self, dunkel: bool) {
+        if dunkel == self.dunkel {
+            return;
+        }
+        self.dunkel = dunkel;
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        if let Err(f) = self.symbol.set_icon(feder(dunkel)) {
+            protokoll!("leiste: Symbol nicht umgefärbt ({f})");
+        }
     }
 
     pub fn befehle(&self) -> Vec<LeistenBefehl> {
@@ -95,5 +123,34 @@ impl Leiste {
         } else {
             "Aufnahme starten"
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mittlere Helligkeit der deckenden Pixel und deren Anzahl.
+    fn deckend(daten: &[u8]) -> (f32, usize) {
+        let bild = image::load_from_memory(daten).unwrap().into_rgba8();
+        assert_eq!(bild.dimensions(), (44, 44));
+        let px: Vec<_> = bild.pixels().filter(|p| p[3] > 200).collect();
+        let summe: f32 = px
+            .iter()
+            .map(|p| (p[0] as f32 + p[1] as f32 + p[2] as f32) / 3.0)
+            .sum();
+        (summe / px.len().max(1) as f32, px.len())
+    }
+
+    #[test]
+    fn feder_schwarz_und_weiss() {
+        let (schwarz, n_schwarz) = deckend(FEDER_SCHWARZ);
+        let (weiss, n_weiss) = deckend(FEDER_WEISS);
+        assert!(schwarz < 10.0, "schwarz: {schwarz}");
+        assert!(weiss > 245.0, "weiß: {weiss}");
+        // Dieselbe Form, nur umgefärbt; und sichtbar groß.
+        assert_eq!(n_schwarz, n_weiss);
+        assert!(n_schwarz > 200);
+        assert!(feder(true).is_some() && feder(false).is_some());
     }
 }

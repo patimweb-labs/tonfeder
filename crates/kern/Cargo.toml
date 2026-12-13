@@ -42,7 +42,6 @@ native-tls = "0.2"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
-    "Win32_Media_Audio",
     "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
@@ -58,7 +57,7 @@ winreg = "0.52"
 unicode-segmentation = "1"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSGeometry"] }
-objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSPasteboard", "NSWorkspace", "NSRunningApplication", "NSWindow", "NSView", "NSButton", "NSControl", "NSResponder", "NSApplication", "NSPanel", "NSTextField", "NSFont", "NSColor", "NSScreen", "NSBox", "NSText", "NSGraphics", "NSParagraphStyle", "NSSound"] }
+objc2-app-kit = { version = "0.3", features = ["NSEvent", "NSPasteboard", "NSWorkspace", "NSRunningApplication", "NSWindow", "NSView", "NSButton", "NSControl", "NSResponder", "NSApplication", "NSPanel", "NSTextField", "NSFont", "NSColor", "NSScreen", "NSBox", "NSText", "NSGraphics", "NSParagraphStyle"] }
 objc2-service-management = { version = "0.3", features = ["SMAppService"] }
 block2 = "0.6"
 core-graphics = "0.24"
