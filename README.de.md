@@ -91,11 +91,20 @@ kein Abo und kein Wortlimit.
 Für Calls und Meetings schreibt Tonfeder ein Live-Transkript: dein Mikrofon
 als „Ich“, der Systemton als „Andere“ — angezeigt als Chat mit Zeitstempeln.
 Alles läuft lokal, gespeichert wird nur Text, nie Audio. Bitte informiere alle
-Teilnehmenden, dass mitgeschrieben wird. Auf dem Mac folgt die Systemton-Aufnahme
-in einem späteren Update; vorerst schreibt der Mac dein Mikrofon mit (und sagt
-das ehrlich).
+Teilnehmenden, dass mitgeschrieben wird. Auf dem Mac braucht der Systemton
+macOS 14.2 oder neuer; davor schreibt Tonfeder nur dein Mikrofon mit.
 
-### Gespräche für KI-Assistenten (MCP)
+## Mithören
+
+Im Bereich „Mithören“ schreibt Tonfeder fortlaufend mit, was über eine Quelle
+läuft — etwa ein Webinar oder einen Podcast. Quelle ist ein Ausgang (alles, was
+der Rechner abspielt, oder ein bestimmtes Gerät), ein einzelnes Programm oder ein
+Mikrofon. Gestartet und pausiert wird mit dem großen Knopf; nach einer Pause geht
+es in derselben Mitschrift weiter, auch bei geschlossenem Fenster. Gespeichert
+wird nur Text. Einzelne Programme: macOS ab 14.2, Windows 10 ab Version 2004,
+Linux mit PipeWire.
+
+## Gespräche für KI-Assistenten (MCP)
 
 Solange Tonfeder läuft, stellt es deine Gespräche über einen lokalen
 MCP-Server bereit: `http://127.0.0.1:29813/mcp`, nur auf diesem Rechner und nur

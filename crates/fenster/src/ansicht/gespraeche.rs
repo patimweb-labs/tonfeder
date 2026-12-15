@@ -798,16 +798,21 @@ fn chat(
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        Icon::Hinweis.malen(
-            ui,
-            Rect::from_min_size(ui.cursor().min + vec2(0.0, 2.0), vec2(12.0, 12.0)),
-            f.text_faint,
-        );
+        let links = ui.cursor().min.x;
         ui.add_space(14.0);
-        ui.label(
+        let text = ui.label(
             egui::RichText::new("Nur Text wird gespeichert, kein Audio.")
                 .font(schrift(12.0))
                 .color(f.text_faint),
+        );
+        // Auf der Höhe des Textes, nicht am oberen Rand der Zeile.
+        Icon::Hinweis.malen(
+            ui,
+            Rect::from_center_size(
+                egui::pos2(links + 6.0, text.rect.center().y),
+                vec2(12.0, 12.0),
+            ),
+            f.text_faint,
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let aktiv = !g.abschnitte.is_empty();
