@@ -118,19 +118,16 @@ impl Mikrofon {
         self.geteilt.lock().ok().and_then(|g| g.start)
     }
 
-    fn stueck(&self, index: usize) -> Vec<f32> {
+    /// Holt die neuen Proben ab und leert den Puffer: ein stundenlanger
+    /// Mitschnitt hält so nie mehr als das noch nicht Verarbeitete.
+    fn abholen(&self) -> Vec<f32> {
         self.geteilt
             .lock()
-            .map(|g| {
-                g.proben
-                    .get(index..)
-                    .map(<[f32]>::to_vec)
-                    .unwrap_or_default()
-            })
+            .map(|mut g| std::mem::take(&mut g.proben))
             .unwrap_or_default()
     }
 
-    /// Beendet und gibt alles als 16 kHz mono zurück.
+    /// Beendet und gibt den noch nicht abgeholten Rest als 16 kHz mono zurück.
     fn beenden(self) -> Vec<f32> {
         let _ = self.stopp.send(());
         let Ok(mut g) = self.geteilt.lock() else {
@@ -264,8 +261,6 @@ pub struct Mitschnitt {
     /// Nur wenn Mikrofon und Systemton laufen (Gespräch); beim Mithören
     /// gibt es nur eine Spur und nichts herauszurechnen.
     aec: Option<Echounterdruecker>,
-    mikro_gelesen: usize,
-    system_gelesen: usize,
     mikro_fertig: Vec<f32>,
     system_fertig: Vec<f32>,
     mikro_offen: usize,
@@ -359,8 +354,6 @@ impl Mitschnitt {
             mikro,
             system,
             aec,
-            mikro_gelesen: 0,
-            system_gelesen: 0,
             mikro_fertig: Vec::new(),
             system_fertig: Vec::new(),
             mikro_offen: 0,
@@ -452,15 +445,13 @@ impl Mitschnitt {
         let mic_neu = self
             .mikro
             .as_ref()
-            .map(|m| m.stueck(self.mikro_gelesen))
+            .map(Mikrofon::abholen)
             .unwrap_or_default();
-        self.mikro_gelesen += mic_neu.len();
         let sys_neu = self
             .system
             .as_ref()
-            .map(|s| s.stueck(self.system_gelesen))
+            .map(Systemton::abholen)
             .unwrap_or_default();
-        self.system_gelesen += sys_neu.len();
         let fuer_pegel = if self.mikro.is_some() {
             &mic_neu
         } else {
@@ -529,25 +520,13 @@ impl Mitschnitt {
         }
         let sys_rest = match self.system.take() {
             Some(s) => {
-                let alle = s.beenden();
-                let rest = alle
-                    .get(self.system_gelesen..)
-                    .map(<[f32]>::to_vec)
-                    .unwrap_or_default();
+                let rest = s.beenden();
                 self.system_fertig.extend_from_slice(&rest);
                 rest
             }
             None => Vec::new(),
         };
-        let mic_rest = match self.mikro.take() {
-            Some(m) => {
-                let alle = m.beenden();
-                alle.get(self.mikro_gelesen..)
-                    .map(<[f32]>::to_vec)
-                    .unwrap_or_default()
-            }
-            None => Vec::new(),
-        };
+        let mic_rest = self.mikro.take().map(Mikrofon::beenden).unwrap_or_default();
         if let Some(aec) = self.aec.as_mut() {
             // Der letzte Mikrofon-Rest läuft noch durch die AEC: einspeisen,
             // dann mit der letzten Referenz alles Wartende durchschieben.
@@ -705,5 +684,46 @@ mod tests {
         let mut aus = Vec::new();
         rest_abschliessen(&[0.1; 100], 500, 0, Spur::Mikro, &mut aus);
         assert!(aus.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod puffer_tests {
+    use super::*;
+
+    /// Der Aufnahmepuffer wird bei jedem Takt geleert, und trotzdem kommt
+    /// jede Probe genau einmal an.
+    #[test]
+    fn takt_leert_den_puffer_ohne_etwas_zu_verlieren() {
+        let geteilt = Arc::new(Mutex::new(Kanal {
+            proben: Vec::new(),
+            umrechner: None,
+            fehler: None,
+            beendet: false,
+            ersatz: None,
+            start: None,
+        }));
+        let (stopp, _warten) = channel::<()>();
+        let mikro = Mikrofon {
+            geteilt: Arc::clone(&geteilt),
+            stopp,
+        };
+        let mut m = Mitschnitt::aus(Some(mikro), None, None, None);
+        let ton: Vec<f32> = (0..TARGET_RATE as usize * 3)
+            .map(|i| (i as f32 * 0.1).sin() * 0.5)
+            .collect();
+        let mut segmente = Vec::new();
+        let stuecke: Vec<&[f32]> = ton.chunks(1600).collect();
+        let (letztes, vorher) = stuecke.split_last().unwrap();
+        for s in vorher {
+            geteilt.lock().unwrap().proben.extend_from_slice(s);
+            segmente.extend(m.takt());
+            assert!(geteilt.lock().unwrap().proben.is_empty());
+        }
+        // Das letzte Stück holt erst `beenden` ab.
+        geteilt.lock().unwrap().proben.extend_from_slice(letztes);
+        segmente.extend(m.beenden());
+        let proben: usize = segmente.iter().map(|s| s.proben.len()).sum();
+        assert_eq!(proben, ton.len());
     }
 }

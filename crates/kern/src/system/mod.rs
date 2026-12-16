@@ -1058,7 +1058,18 @@ impl Systemton {
             .unwrap_or_default()
     }
 
-    /// Beendet die Aufnahme und gibt alles als 16 kHz mono zurück.
+    /// Holt die neuen Proben ab und leert den Puffer (Gespräche und Mithören
+    /// laufen stundenlang). Nicht mit [`Systemton::stueck`] mischen: dessen
+    /// Index zählt ab Beginn.
+    pub fn abholen(&self) -> Vec<f32> {
+        self.geteilt
+            .lock()
+            .map(|mut g| std::mem::take(&mut g.proben))
+            .unwrap_or_default()
+    }
+
+    /// Beendet die Aufnahme und gibt alles noch nicht Abgeholte als 16 kHz
+    /// mono zurück.
     pub fn beenden(self) -> Vec<f32> {
         let _ = self.stopp.send(());
         // Erst den Rest abwarten (Windows: Mischer), sonst fehlte das Ende
@@ -1187,6 +1198,15 @@ mod systemton_ende_tests {
         let proben = systemton_mit_rest(Duration::from_millis(150), true).beenden();
         assert_eq!(proben.len(), 15, "der Rest des Mischers fehlt");
         assert_eq!(proben[14], 0.5);
+    }
+
+    #[test]
+    fn abgeholtes_ist_weg_und_der_rest_kommt_beim_beenden() {
+        let s = systemton_mit_rest(Duration::ZERO, true);
+        assert_eq!(s.abholen().len(), 10);
+        assert_eq!(s.anzahl(), 0);
+        assert!(s.abholen().is_empty());
+        assert_eq!(s.beenden(), vec![0.5; 5]);
     }
 
     #[test]

@@ -93,11 +93,19 @@ The app is German-first; screenshots show the German interface.
 For calls and meetings, Tonfeder writes a live transcript: your microphone is
 "You", the system audio is "Others" — shown as a chat with timestamps.
 Everything runs locally, and only text is saved, never audio. Please tell
-everyone in the meeting that it is being transcribed. On macOS, system-audio
-capture follows in a later update; for now the Mac transcribes your microphone
-(and says so).
+everyone in the meeting that it is being transcribed. On macOS, system audio
+needs macOS 14.2 or later; before that, only your microphone is transcribed.
 
-### Conversations for AI assistants (MCP)
+## Listen in
+
+The "Mithören" section continuously transcribes whatever plays on one source,
+such as a webinar or a podcast. The source is an output (everything the computer
+plays, or one device), a single app, or a microphone. Start and pause with the
+big button; after a pause it continues the same transcript, and it keeps going
+with the window closed. Only text is saved. Single apps: macOS 14.2+, Windows 10
+version 2004+, Linux with PipeWire.
+
+## Conversations for AI assistants (MCP)
 
 While Tonfeder runs, it serves your conversations through a local MCP server:
 `http://127.0.0.1:29813/mcp`, reachable only from this computer and only with a

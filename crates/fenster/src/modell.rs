@@ -205,6 +205,24 @@ mod mithoeren_tests {
         m.mithoeren.laeuft = true;
         assert!(m.beschaeftigt());
         assert!(m.nimmt_auf());
+        assert!(!m.darf_wechseln());
+        m.mithoeren.laeuft = false;
+        assert!(m.darf_wechseln());
+    }
+
+    #[test]
+    fn jede_aufnahme_haelt_den_takt_am_laufen() {
+        let mut m = modell();
+        assert_eq!(m.bildtakt_ms(), None);
+        // Egal welcher Bereich gezeigt wird oder ob das Fenster zu ist.
+        m.mithoeren.laeuft = true;
+        assert_eq!(m.bildtakt_ms(), Some(33));
+        m.mithoeren.laeuft = false;
+        m.bildschirm_aufnahme = true;
+        assert_eq!(m.bildtakt_ms(), Some(33));
+        m.bildschirm_aufnahme = false;
+        m.erkennt = true;
+        assert_eq!(m.bildtakt_ms(), Some(100));
     }
 
     #[test]
@@ -529,7 +547,7 @@ impl Modell {
 
     /// Während Aufnahme, Erkennen oder Laden wird das Modell nicht gewechselt.
     pub fn darf_wechseln(&self) -> bool {
-        !self.bildschirm_aufnahme
+        !self.nimmt_auf()
             && !self.erkennt
             && !matches!(
                 self.status,
@@ -547,6 +565,24 @@ impl Modell {
         self.bildschirm_aufnahme
             || self.mithoeren.laeuft
             || matches!(self.gespraech, GespraechZustand::Laeuft(_))
+    }
+
+    /// So bald braucht der Takt das nächste Bild, auch ohne Fenster: jede
+    /// Aufnahme wird in ihm geschnitten und zur Erkennung gegeben. `None`:
+    /// nichts läuft, es reicht, wenn etwas weckt.
+    pub fn bildtakt_ms(&self) -> Option<u64> {
+        if self.nimmt_auf() {
+            Some(33)
+        } else if self.erkennt
+            || matches!(
+                self.status,
+                MotorStatus::Startet { .. } | MotorStatus::Download { .. }
+            )
+        {
+            Some(100)
+        } else {
+            None
+        }
     }
 
     /// Darf „Mithören“ jetzt starten?

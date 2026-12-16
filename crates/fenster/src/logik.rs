@@ -187,6 +187,9 @@ pub struct App {
     mithoer: Option<Mitschnitt>,
     /// Erkennungs-Warteschlange fürs Mithören: (Kennung der Mitschrift, Abschnitt).
     mithoer_tx: Option<Sender<(String, Segment)>>,
+    /// Die Erkennungsfäden von Gespräch und Mithören, auch abgelöste, die
+    /// noch ihre Warteschlange abarbeiten. Beim Beenden wird auf sie gewartet.
+    arbeiter: Vec<std::thread::JoinHandle<()>>,
     /// So viel war schon gehört, als dieser Lauf begann (ms): neue Abschnitte
     /// schließen zeitlich an.
     mithoer_versatz: u64,
@@ -198,6 +201,8 @@ pub struct App {
     /// letztes Angebot, nächste Prüfung, nächster Blick der Automatik.
     update_lauf: u64,
     update_angebot: Option<Angebot>,
+    /// Eingespielt, aber noch nicht neu gestartet (es läuft eine Aufnahme).
+    update_fertig: Option<aktualisierung::Ergebnis>,
     update_naechste: Instant,
     update_auto: Instant,
     update_bestaetigt: bool,
@@ -296,6 +301,8 @@ impl App {
             letzte_gespraech_sicherung: Instant::now(),
             mithoer: None,
             mithoer_tx: None,
+            arbeiter: Vec::new(),
+            update_fertig: None,
             mithoer_versatz: 0,
             letzte_mithoer_sicherung: Instant::now(),
             programme_lauf: 0,
@@ -403,6 +410,7 @@ impl App {
     fn motor_starten(&mut self) {
         let k = self.m.modell();
         self.erkenner = None;
+        self.arbeiter_freigeben();
         if !self.m.ist_installiert(k) {
             self.m.status = MotorStatus::Fehlt;
             return;
@@ -494,6 +502,7 @@ impl App {
             self.motor_starten();
         } else {
             self.erkenner = None;
+            self.arbeiter_freigeben();
             self.m.status = MotorStatus::Fehlt;
             self.modell_laden();
         }
@@ -843,7 +852,9 @@ impl App {
             return;
         }
         let jetzt = Instant::now();
-        if !self.update_bestaetigt && self.start.elapsed() >= UPDATE_BESTAETIGEN {
+        if self.update_fertig.is_some() {
+            self.update_neustart();
+        } else if !self.update_bestaetigt && self.start.elapsed() >= UPDATE_BESTAETIGEN {
             self.update_bestaetigt = true;
             aktualisierung::bestaetigen(&pfade::daten(), &aktualisierung::Aufstellung::dieses());
         }
@@ -1040,15 +1051,29 @@ impl App {
                     _ => String::new(),
                 };
                 self.m.update = UpdateLage::Neustart { fassung };
-                // Port und Socket frei machen, dann die neue Fassung starten.
-                self.mcp = None;
-                self.sichern();
-                if let Err(f) = aktualisierung::neu_starten(&ergebnis, self.versteckt) {
-                    protokoll!("update: Neustart gescheitert: {f}");
-                    self.m.update = UpdateLage::Fehler(f.to_string());
-                    self.mcp_anwenden();
-                }
+                self.update_fertig = Some(ergebnis);
+                self.update_neustart();
             }
+        }
+    }
+
+    /// Startet die eingespielte Fassung — aber nie mitten in einer Aufnahme,
+    /// die während des Ladens begonnen hat: dann versucht es der nächste Takt.
+    fn update_neustart(&mut self) {
+        if !self.muessig() {
+            return;
+        }
+        let Some(ergebnis) = self.update_fertig.take() else {
+            return;
+        };
+        self.abschliessen();
+        // Port und Socket frei machen, dann die neue Fassung starten.
+        self.mcp = None;
+        self.sichern();
+        if let Err(f) = aktualisierung::neu_starten(&ergebnis, self.versteckt) {
+            protokoll!("update: Neustart gescheitert: {f}");
+            self.m.update = UpdateLage::Fehler(f.to_string());
+            self.mcp_anwenden();
         }
     }
 
@@ -1107,6 +1132,7 @@ impl App {
                     Ok(e) => {
                         self.erkenner = Some(e);
                         self.m.status = MotorStatus::Bereit;
+                        self.arbeiter_abloesen();
                     }
                     Err(f) => self.m.status = MotorStatus::StartFehler(f),
                 }
@@ -1384,6 +1410,62 @@ impl App {
             .ok();
     }
 
+    // MARK: Erkennungsfäden
+
+    fn arbeiter_merken(&mut self, faden: std::io::Result<std::thread::JoinHandle<()>>) {
+        self.arbeiter.retain(|a| !a.is_finished());
+        match faden {
+            Ok(a) => self.arbeiter.push(a),
+            Err(f) => protokoll!("erkennen: Faden startet nicht: {f}"),
+        }
+    }
+
+    /// Das Modell geht: untätige Erkennungsfäden enden (nach dem Rest ihrer
+    /// Warteschlange) und geben es frei. Der nächste Start nimmt das neue.
+    fn arbeiter_freigeben(&mut self) {
+        if self.mitschnitt.is_none() {
+            self.gespraech_tx = None;
+        }
+        if self.mithoer.is_none() {
+            self.mithoer_tx = None;
+        }
+    }
+
+    /// Ein neues Modell ist da: auch ein laufender Mitschnitt nimmt es ab jetzt.
+    fn arbeiter_abloesen(&mut self) {
+        self.gespraech_tx = None;
+        self.mithoer_tx = None;
+        if self.mitschnitt.is_some() {
+            self.gespraech_arbeiter_starten();
+        }
+        if self.mithoer.is_some() {
+            self.mithoer_arbeiter_starten();
+        }
+    }
+
+    /// Vor dem Ende der App: laufendes Gespräch und Mithören anhalten, die
+    /// Reste noch erkennen und sichern — höchstens [`ABSCHLUSS_FRIST`] lang.
+    pub fn abschliessen(&mut self) {
+        self.mithoeren_pausieren();
+        self.gespraech_beenden();
+        // Ohne Sender enden die Fäden, sobald ihre Warteschlange leer ist.
+        self.gespraech_tx = None;
+        self.mithoer_tx = None;
+        let faeden = std::mem::take(&mut self.arbeiter);
+        if !abwarten(&faeden, ABSCHLUSS_FRIST) {
+            protokoll!("ende: Erkennung nicht rechtzeitig fertig");
+        }
+        while let Ok(n) = self.rx.try_recv() {
+            // Nur noch Text einsammeln, nichts Neues anstoßen.
+            if matches!(
+                n,
+                Nachricht::GespraechAbschnitt { .. } | Nachricht::MithoerenAbschnitt { .. }
+            ) {
+                self.nachricht(n);
+            }
+        }
+    }
+
     // MARK: Mithören
 
     fn mitschriften_lesen(&mut self) {
@@ -1418,7 +1500,7 @@ impl App {
         self.mithoer_tx = Some(tx);
         let antwort = self.tx.clone();
         let wecken = self.wecker();
-        std::thread::Builder::new()
+        let faden = std::thread::Builder::new()
             .name("mithoeren-erkennen".into())
             .spawn(move || {
                 while let Ok((mitschrift, segment)) = rx.recv() {
@@ -1438,8 +1520,8 @@ impl App {
                     });
                     wecken();
                 }
-            })
-            .ok();
+            });
+        self.arbeiter_merken(faden);
     }
 
     fn mithoeren_umschalten(&mut self) {
@@ -1618,7 +1700,7 @@ impl App {
         self.gespraech_tx = Some(tx);
         let antwort = self.tx.clone();
         let wecken = self.wecker();
-        std::thread::Builder::new()
+        let faden = std::thread::Builder::new()
             .name("gespraech-erkennen".into())
             .spawn(move || {
                 // Sprechertrennung auf der Systemton-Spur: je Gespräch (Lauf)
@@ -1663,8 +1745,8 @@ impl App {
                     });
                     wecken();
                 }
-            })
-            .ok();
+            });
+        self.arbeiter_merken(faden);
     }
 
     fn gespraech_starten(&mut self, mikrofon_ich: bool) {
@@ -2286,7 +2368,10 @@ impl App {
                 self.tasten = None;
                 self.tasten_pruefen();
             }
-            Aktion::NeuStarten => system::neu_starten(),
+            Aktion::NeuStarten => {
+                self.abschliessen();
+                system::neu_starten()
+            }
             Aktion::DateiTranskribieren(p) => self.datei_transkribieren(p),
             Aktion::DateiWaehlen => {
                 if let Some(p) = rfd::FileDialog::new()
@@ -2788,15 +2873,8 @@ impl App {
             self.thema = thema;
             thema::anwenden(ctx, thema);
         }
-        if self.aufnahme.is_some() || self.mitschnitt.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(33));
-        } else if self.m.erkennt
-            || matches!(
-                self.m.status,
-                MotorStatus::Startet { .. } | MotorStatus::Download { .. }
-            )
-        {
-            ctx.request_repaint_after(Duration::from_millis(100));
+        if let Some(ms) = self.m.bildtakt_ms() {
+            ctx.request_repaint_after(Duration::from_millis(ms));
         } else if self.ptt.gehalten() || self.m.hinweis.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
@@ -2904,6 +2982,21 @@ impl App {
             self.aktion(a, &ctx);
         }
     }
+}
+
+/// So lange darf das Beenden auf die letzten Abschnitte warten.
+const ABSCHLUSS_FRIST: Duration = Duration::from_secs(10);
+
+/// Wartet, bis alle Fäden fertig sind; `false`, wenn die Frist vorher abläuft.
+fn abwarten(faeden: &[std::thread::JoinHandle<()>], frist: Duration) -> bool {
+    let ende = Instant::now() + frist;
+    while faeden.iter().any(|f| !f.is_finished()) {
+        if Instant::now() >= ende {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
 }
 
 /// Mittelt eine Pegelfolge auf `n` Werte (kleine Welle im Verlauf).
@@ -3041,6 +3134,27 @@ mod tests {
         );
     }
     use super::*;
+
+    #[test]
+    fn abwarten_laesst_die_warteschlange_leerlaufen() {
+        let (tx, rx) = channel::<u32>();
+        let (aus_tx, aus) = channel::<u32>();
+        let faden = std::thread::spawn(move || {
+            while let Ok(n) = rx.recv() {
+                std::thread::sleep(Duration::from_millis(20));
+                let _ = aus_tx.send(n);
+            }
+        });
+        for n in 0..3 {
+            tx.send(n).unwrap();
+        }
+        let faeden = [faden];
+        // Solange der Sender lebt, endet der Faden nicht: die Frist greift.
+        assert!(!abwarten(&faeden, Duration::from_millis(30)));
+        drop(tx);
+        assert!(abwarten(&faeden, Duration::from_secs(5)));
+        assert_eq!(aus.try_iter().collect::<Vec<_>>(), [0, 1, 2]);
+    }
 
     #[test]
     fn verdichten_nimmt_spitzen() {

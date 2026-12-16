@@ -18,6 +18,10 @@ impl eframe::App for Fenster {
         self.0.takt(ctx);
     }
 
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.0.abschliessen();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.0.zeichnen(ui);
         self.0.bild_pruefen(ui.ctx());
