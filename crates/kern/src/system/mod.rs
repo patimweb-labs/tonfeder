@@ -36,8 +36,9 @@ mod windows_anzeige;
 mod leiste;
 mod mischer;
 mod paket;
+mod zeitachse;
 pub use leiste::{Leiste, LeistenBefehl};
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 pub(crate) use mischer::Mischer;
 pub use paket::{
     ausfuehrbar_machen, buendel_aus_dmg, msi_und_neustart, ohne_fenster, zip_entpacken,
@@ -719,6 +720,9 @@ pub(crate) struct SystemtonPuffer {
     /// Zeitanker der Systemton-Probe 0 (16-kHz-Zählung), gesetzt beim ersten
     /// Callback mit Daten.
     pub start: Option<Instant>,
+    /// Hält die Zählung an der Uhr (nur [`systemton_anhaengen_zeittreu`]).
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub gleichlauf: Option<zeitachse::Gleichlauf>,
 }
 
 /// Ein Rahmen (alle Kanäle einer Probe) auf Mono: Mittel nur über die Kanäle,
@@ -750,6 +754,17 @@ pub fn spitze_db(proben: &[f32]) -> f32 {
     }
 }
 
+fn mono<T>(daten: &[T], kanaele: usize) -> Vec<f32>
+where
+    T: Sample + SizedSample,
+    f32: FromSample<T>,
+{
+    daten
+        .chunks(kanaele.max(1))
+        .map(|f| abmischen(f.iter().map(|&s| f32::from_sample(s))))
+        .collect()
+}
+
 /// Mischt `daten` auf Mono, filtert NaN/Inf, rechnet auf 16 kHz um und hängt
 /// unter der Sperre an `p` an. Genutzt von den Audio-Callbacks der Plattform.
 pub(crate) fn systemton_anhaengen<T>(
@@ -761,10 +776,7 @@ pub(crate) fn systemton_anhaengen<T>(
     T: Sample + SizedSample,
     f32: FromSample<T>,
 {
-    let mono: Vec<f32> = daten
-        .chunks(kanaele.max(1))
-        .map(|f| abmischen(f.iter().map(|&s| f32::from_sample(s))))
-        .collect();
+    let mono = mono(daten, kanaele);
     let Ok(mut g) = p.lock() else { return };
     if g.beendet {
         return;
@@ -780,6 +792,65 @@ pub(crate) fn systemton_anhaengen<T>(
     g.proben.extend(neu);
 }
 
+/// Wie [`systemton_anhaengen`], aber die Probenzahl bleibt an der Uhr: was das
+/// Gerät ausließ, wird Stille (siehe [`zeitachse::Gleichlauf`]). `aufnahme` ist
+/// die Aufnahmezeit des ersten Rahmens auf der Geräteuhr. Nach einer sehr
+/// langen Lücke bekommt der Puffer einen neuen `start`.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn systemton_anhaengen_zeittreu<T>(
+    daten: &[T],
+    aufnahme: Duration,
+    jetzt: Instant,
+    p: &Arc<Mutex<SystemtonPuffer>>,
+    kanaele: usize,
+    rate: u32,
+) where
+    T: Sample + SizedSample,
+    f32: FromSample<T>,
+{
+    use zeitachse::{Ausgleich, Gleichlauf};
+    if daten.is_empty() {
+        return;
+    }
+    let mut mono = mono(daten, kanaele);
+    let Ok(mut g) = p.lock() else { return };
+    if g.beendet {
+        return;
+    }
+    let lauf = g.gleichlauf.get_or_insert_with(|| Gleichlauf::neu(rate));
+    let ausgleich = lauf.paket(aufnahme, jetzt, mono.len());
+    let start = lauf.start();
+    match ausgleich {
+        Ausgleich::Keiner => {}
+        Ausgleich::Stille(n) => {
+            mono.splice(0..0, std::iter::repeat_n(0.0, n));
+        }
+        Ausgleich::Weg(n) => {
+            mono.drain(..n.min(mono.len()));
+        }
+        Ausgleich::Neu => {
+            g.umrechner = Some(Umrechner::neu(rate, TARGET_RATE));
+            g.proben.clear();
+        }
+    }
+    g.start = start;
+    let Some(neu) = g.umrechner.as_mut().map(|u| u.verarbeiten(&mono)) else {
+        return;
+    };
+    g.proben.extend(neu);
+}
+
+/// Ist der Strom nach dieser Meldung tot? Ein Aussetzer (`Xrun`) oder fehlende
+/// Echtzeit-Priorität ist nur ein Hinweis: der Strom läuft weiter und darf
+/// nicht abgeschaltet werden.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn strom_ist_tot(art: cpal::ErrorKind) -> bool {
+    !matches!(
+        art,
+        cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::DeviceChanged
+    )
+}
+
 /// Warum der Systemton nicht verfügbar ist; `None` heißt: verfügbar. Auf dem
 /// Mac braucht er macOS 14.2 (Core-Audio-Prozess-Taps); davor meldet die
 /// Schnittstelle das ehrlich.
@@ -787,17 +858,15 @@ pub fn systemton_hinweis() -> Option<&'static str> {
     plattform::systemton_hinweis()
 }
 
-/// Ein laufender Systemton-Strom — auf Windows/Linux ein cpal-Strom, auf dem
-/// Mac ein Core-Audio-Prozess-Tap. Beide kennen nur „anhalten“.
+/// Ein laufender Systemton-Strom — auf Linux ein cpal-Strom, auf dem Mac ein
+/// Core-Audio-Prozess-Tap, sonst ein Lesefaden. Alle kennen nur „anhalten“.
 pub(crate) enum SystemtonStrom {
     #[cfg(target_os = "linux")]
     Cpal(cpal::Stream),
-    #[cfg(target_os = "windows")]
-    Windows(windows::Loopbacks),
     #[cfg(target_os = "macos")]
     Mac(mac::ProzessTap),
     /// Ein eigener Faden, der selbst liest (PipeWire-Ziel unter Linux,
-    /// Prozess-Loopback unter Windows).
+    /// Loopback unter Windows).
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Faden(LeseFaden),
 }
@@ -809,8 +878,6 @@ impl SystemtonStrom {
             SystemtonStrom::Cpal(s) => {
                 let _ = s.pause();
             }
-            #[cfg(target_os = "windows")]
-            SystemtonStrom::Windows(l) => l.anhalten(),
             #[cfg(target_os = "macos")]
             SystemtonStrom::Mac(p) => p.anhalten(),
             SystemtonStrom::Faden(f) => f.anhalten(),
@@ -988,6 +1055,7 @@ impl Systemton {
             fehler: None,
             beendet: false,
             start: None,
+            gleichlauf: None,
         }));
         let (stopp, warten) = std::sync::mpsc::channel::<()>();
         let (fertig_tx, fertig) = std::sync::mpsc::channel::<()>();
@@ -1114,6 +1182,7 @@ mod abmisch_tests {
             fehler: None,
             beendet: false,
             start: None,
+            gleichlauf: None,
         }));
         // 1 600 Rahmen 8-kanalig, Ton nur auf den ersten beiden Kanälen.
         let daten: Vec<f32> = (0..1_600)
@@ -1168,6 +1237,7 @@ mod systemton_ende_tests {
             fehler: None,
             beendet: false,
             start: None,
+            gleichlauf: None,
         }));
         let (stopp, warten) = std::sync::mpsc::channel::<()>();
         let (fertig_tx, fertig) = std::sync::mpsc::channel::<()>();
@@ -1301,5 +1371,97 @@ mod systemton_ende_tests {
         assert!(t.elapsed() < SYSTEMTON_ENDE_MAX + Duration::from_millis(500));
         // Was bis dahin da war, kommt trotzdem zurück.
         assert!(proben.len() >= 10);
+    }
+}
+
+/// Der Weg des Systemtons unter Windows ohne Gerät: Pakete mit Aufnahmezeit,
+/// Aussetzer, Mischer, Echo-Filter.
+#[cfg(test)]
+mod zeittreu_tests {
+    use super::zeitachse::Zeitmischer;
+    use super::*;
+    use crate::aec::{ref_minus_mic, Echounterdruecker};
+
+    #[test]
+    fn aussetzer_beendet_den_strom_nicht() {
+        assert!(!strom_ist_tot(cpal::ErrorKind::Xrun));
+        assert!(!strom_ist_tot(cpal::ErrorKind::RealtimeDenied));
+        assert!(strom_ist_tot(cpal::ErrorKind::StreamInvalidated));
+        assert!(strom_ist_tot(cpal::ErrorKind::DeviceNotAvailable));
+    }
+
+    fn leistung(v: &[f32]) -> f32 {
+        v.iter().map(|x| x * x).sum::<f32>() / v.len().max(1) as f32
+    }
+
+    /// Senkung des Echos (dB) in den letzten 3 s, wenn dem Systemton
+    /// unterwegs dreimal 100 ms fehlen. Das Echo kommt 40 ms nach dem Loopback.
+    fn senkung(zeittreu: bool) -> f32 {
+        const N: usize = 160; // 10 ms
+        const PAKETE: usize = 1_000; // 10 s
+        let mut x = 5u32;
+        let boxen: Vec<f32> = (0..PAKETE * N)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                0.3 * ((x as f32 / u32::MAX as f32) * 2.0 - 1.0)
+            })
+            .collect();
+        let mic: Vec<f32> = (0..boxen.len())
+            .map(|i| if i < 640 { 0.0 } else { 0.5 * boxen[i - 640] })
+            .collect();
+
+        let t0 = Instant::now();
+        let mut aec = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| Box::new(Echounterdruecker::neu(TARGET_RATE)))
+            .unwrap()
+            .join()
+            .unwrap();
+        aec.verankern(ref_minus_mic(t0, t0, TARGET_RATE));
+        let p = Arc::new(Mutex::new(SystemtonPuffer {
+            umrechner: Some(Umrechner::neu(TARGET_RATE, TARGET_RATE)),
+            ..Default::default()
+        }));
+        let mut mischer = Zeitmischer::neu(t0, TARGET_RATE);
+        let mut quelle = None;
+        let mut aus = Vec::new();
+        for i in 0..PAKETE {
+            let zeit = Duration::from_millis(i as u64 * 10);
+            let jetzt = t0 + zeit + Duration::from_millis(10);
+            let stueck = i * N..(i + 1) * N;
+            let fehlt = [200..210, 350..360, 500..510]
+                .iter()
+                .any(|l| l.contains(&i));
+            if !fehlt {
+                let daten = &boxen[stueck.clone()];
+                if zeittreu {
+                    systemton_anhaengen_zeittreu(daten, zeit, jetzt, &p, 1, TARGET_RATE);
+                } else {
+                    systemton_anhaengen(daten, &p, 1, TARGET_RATE);
+                }
+            }
+            let neu = std::mem::take(&mut p.lock().unwrap().proben);
+            let id = *quelle.get_or_insert_with(|| mischer.aufnehmen(t0));
+            mischer.zufuegen(id, &neu);
+            aus.extend(aec.stroeme(&mic[stueck], &mischer.mischen(jetzt)));
+        }
+        aus.extend(aec.abschliessen(&mischer.abschliessen()));
+        assert_eq!(aus.len(), mic.len());
+        let ab = 7 * TARGET_RATE as usize;
+        10.0 * (leistung(&mic[ab..]) / leistung(&aus[ab..]).max(1e-20)).log10()
+    }
+
+    #[test]
+    fn echo_sinkt_trotz_fehlender_pakete() {
+        let ohne = senkung(false);
+        let mit = senkung(true);
+        eprintln!("Echo-Senkung nach Aussetzern: vorher {ohne:.1} dB, zeittreu {mit:.1} dB");
+        assert!(mit > 15.0, "nur {mit:.1} dB");
+        assert!(
+            ohne < 10.0,
+            "der Test stellt den Fehler nicht nach: {ohne:.1} dB"
+        );
     }
 }

@@ -47,9 +47,12 @@ const STILL_RAHMEN: u32 = 20;
 /// zugleich Luft für die Schwankung 44 ↔ 88 ms.
 pub const VORLAUF: usize = 16_000 / 5;
 
-/// So lange darf das Mikrofon höchstens auf seine Referenz warten (300 ms),
-/// bevor die ältesten Proben mit Referenz 0 verarbeitet werden.
-const WARTEN_MAX: usize = 16_000 * 3 / 10;
+/// So lange darf das Mikrofon höchstens auf seine Referenz warten (1 s), bevor
+/// die ältesten Proben mit Referenz 0 verarbeitet werden. Muss über
+/// [`VORLAUF`] (200 ms) plus dem längsten Nachlauf der Systemton-Mischer
+/// (500 ms) liegen: sonst geht das Mikrofon ungefiltert durch, obwohl die
+/// Referenz nur etwas später kommt.
+const WARTEN_MAX: usize = 16_000;
 
 /// Echounterdrücker für 16-kHz-Mono.
 pub struct Echounterdruecker {
@@ -553,12 +556,12 @@ mod tests {
         }
     }
 
-    /// Fehlt die Referenz, wartet das Mikrofon höchstens 300 ms (plus Rahmen);
+    /// Fehlt die Referenz, wartet das Mikrofon höchstens 1 s (plus Rahmen);
     /// danach kommen wieder Ausgaben (mit Referenz 0). Kehrt die Referenz
     /// danach zurück — inklusive der verpassten Nummern —, stimmt die
     /// Zuordnung weiterhin und das Echo sinkt wieder deutlich.
     #[test]
-    fn referenz_fehlt_mikrofon_wartet_hoechstens_300_ms() {
+    fn referenz_fehlt_mikrofon_wartet_hoechstens_eine_sekunde() {
         let rate = 16_000usize;
         let vor = 1_408; // 88 ms
         let dauer = rate * 4;
@@ -579,7 +582,7 @@ mod tests {
             let vor_aus = aus.len();
             aus.extend(aec.stroeme(m, &[]));
             geliefert += m.len();
-            // Spätestens nach WARTEN_MAX (300 ms) + einem Rahmen kommt etwas.
+            // Spätestens nach WARTEN_MAX (1 s) + einem Rahmen kommt etwas.
             if geliefert > WARTEN_MAX + RAHMEN {
                 assert!(aus.len() > vor_aus, "stroeme blockiert ohne Referenz");
             }
