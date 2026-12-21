@@ -240,9 +240,11 @@ pub fn knopf(
     };
     let g = text_mass(ui, text, schrift_mittel(groesse), schriftfarbe);
     let icon_b = if icon.is_some() { groesse + 6.0 } else { 0.0 };
+    let mobil = ui.ctx().content_rect().width() < thema::SIZE_DESKTOP;
+    let px = if mobil { thema::SPACE_2 } else { px };
     let groesse_k = vec2(
         px * 2.0 + icon_b + g.size().x,
-        py * 2.0 + g.size().y.max(groesse + 2.0),
+        (py * 2.0 + g.size().y.max(groesse + 2.0)).max(if mobil { thema::SIZE_TOUCH } else { 0. }),
     );
     let sense = if aktiv {
         Sense::click()
@@ -444,14 +446,20 @@ pub fn mischen(a: Color32, b: Color32, t: f32) -> Color32 {
 
 /// Ein-Aus-Schalter im Stil von macOS (klein).
 pub fn schalter(ui: &mut Ui, f: &Farben, an: &mut bool, aktiv: bool, name: &str) -> Response {
-    let (rect, mut r) = ui.allocate_exact_size(
-        vec2(32.0, 18.0),
+    let groesse = vec2(32.0, 18.0);
+    let (feld, mut r) = ui.allocate_exact_size(
+        if ui.ctx().content_rect().width() < thema::SIZE_DESKTOP {
+            egui::Vec2::splat(thema::SIZE_TOUCH)
+        } else {
+            groesse
+        },
         if aktiv {
             Sense::click()
         } else {
             Sense::hover()
         },
     );
+    let rect = Rect::from_center_size(feld.center(), groesse);
     if r.clicked() {
         *an = !*an;
         r.mark_changed();
@@ -875,7 +883,7 @@ pub fn popover(
                 })
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    ui.set_width(breite - 20.0);
+                    ui.set_width(breite.min(ctx.content_rect().width() - thema::SPACE_4) - 20.0);
                     inhalt(ui);
                 });
         });
@@ -898,7 +906,14 @@ pub fn menuezeile(
 ) -> Response {
     let breite = ui.available_width();
     let (rect, r) = ui.allocate_exact_size(
-        vec2(breite, 28.0),
+        vec2(
+            breite,
+            if ui.ctx().content_rect().width() < thema::SIZE_KOMPAKT {
+                thema::SIZE_TOUCH
+            } else {
+                28.0
+            },
+        ),
         if aktiv {
             Sense::click()
         } else {
@@ -926,7 +941,13 @@ pub fn menuezeile(
         },
     );
     job.wrap.max_rows = 1;
-    job.wrap.max_width = breite - 80.0;
+    job.wrap.max_width = (breite
+        - if zusatz.is_some() {
+            80.0
+        } else {
+            thema::SIZE_TOUCH
+        })
+    .max(thema::SPACE_4);
     job.wrap.break_anywhere = true;
     let g = ui.painter().layout_job(job);
     ui.painter().galley(

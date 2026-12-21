@@ -50,7 +50,7 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
         -0.1,
     ));
 
-    // Bereichsumschalter Diktate | Gespräche.
+    // Diktieren oder eine neue Mitschrift beginnen.
     ui.add_space(10.0);
     segment(ui, m, f, a);
     ui.add_space(10.0);
@@ -59,15 +59,11 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     let liste_hoehe = (ui.available_height() - karte_hoehe).max(0.0);
     let (liste, _) = ui.allocate_exact_size(vec2(breite, liste_hoehe), Sense::hover());
     let mut lu = ui.new_child(egui::UiBuilder::new().max_rect(liste));
-    match m.bereich {
-        Bereich::Gespraeche => gespraeche_liste(&mut lu, m, f, a),
-        Bereich::Mithoeren => mitschriften_liste(&mut lu, m, f, a),
-        Bereich::Diktate => verlauf_liste(&mut lu, m, f, a),
-    }
+    verlauf_liste(&mut lu, m, f, a);
     modellkarte(ui, m, f, a);
 }
 
-/// Umschalter „Diktate | Gespräche | Mithören“ als Segment.
+/// Umschalter „Diktieren | Mitschreiben“ als Segment.
 fn segment(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     let breite = ui.available_width() - 20.0;
     ui.horizontal(|ui| {
@@ -82,11 +78,10 @@ fn segment(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
             egui::StrokeKind::Inside,
         );
         let h = rect.shrink(3.0);
-        let halb = h.width() / 3.0;
+        let halb = h.width() / 2.0;
         for (i, (name, b)) in [
-            ("Diktate", Bereich::Diktate),
-            ("Gespräche", Bereich::Gespraeche),
-            ("Mithören", Bereich::Mithoeren),
+            ("Diktieren", Bereich::Diktate),
+            ("Mitschreiben", Bereich::Gespraeche),
         ]
         .into_iter()
         .enumerate()
@@ -95,7 +90,8 @@ fn segment(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
                 pos2(h.left() + i as f32 * halb, h.top()),
                 vec2(halb, h.height()),
             );
-            let gewaehlt = m.bereich == b;
+            let gewaehlt =
+                m.bereich == b || (m.bereich == Bereich::Mithoeren && b == Bereich::Gespraeche);
             let r = ui.interact(feld, ui.scope_id().with(("segment", i)), Sense::click());
             if gewaehlt {
                 ui.painter()
@@ -122,31 +118,34 @@ fn segment(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
                     f.text_muted
                 },
             );
-            if bausteine::klickbar(r, true, name).clicked() {
-                a.push(Aktion::BereichWaehlen(b));
+            if bausteine::klickbar(r, !m.beschaeftigt(), name).clicked() {
+                a.push(if b == Bereich::Gespraeche {
+                    Aktion::GespraechNeu
+                } else {
+                    Aktion::BereichWaehlen(b)
+                });
             }
         }
     });
 }
 
 /// Die gewohnte Verlaufsliste (Diktate).
-fn verlauf_liste(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
+pub(super) fn verlauf_liste(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     ui.horizontal(|ui| {
         ui.set_height(18.0);
         ui.add_space(20.0);
         ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
         bausteine::ueberschrift(ui, f, "VERLAUF");
-        if !m.verlauf.eintraege.is_empty() {
-            ui.label(
-                egui::RichText::new(m.verlauf.eintraege.len().to_string())
-                    .font(schrift_halbfett(11.0))
-                    .color(bausteine::mit_alpha(f.text_faint, 0.8)),
-            );
+        {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(14.0);
                 let r = iconknopf(ui, f, Icon::Mehr, 13.0, "Verlauf", false);
                 if r.clicked() {
-                    a.push(Aktion::Oeffnen(Offen::VerlaufMenue));
+                    a.push(Aktion::Oeffnen(if m.offen == Offen::Chronik {
+                        Offen::VerlaufLeeren
+                    } else {
+                        Offen::VerlaufMenue
+                    }));
                 }
                 if m.offen == Offen::VerlaufMenue
                     && !bausteine::popover(
@@ -157,7 +156,7 @@ fn verlauf_liste(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
                         false,
                         180.0,
                         |ui| {
-                            if bausteine::menuezeile(ui, f, "Verlauf leeren …", None, false, true)
+                            if bausteine::menuezeile(ui, f, "Diktate löschen …", None, false, true)
                                 .clicked()
                             {
                                 a.push(Aktion::Oeffnen(Offen::VerlaufLeeren));
@@ -171,116 +170,56 @@ fn verlauf_liste(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
         }
     });
     ui.add_space(6.0);
-    if m.verlauf.eintraege.is_empty() {
-        leer(ui, f);
-    } else {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                for e in &m.verlauf.eintraege {
-                    zeile(ui, m, f, e, a);
-                }
-                ui.add_space(10.0);
-            });
-    }
-}
-
-/// Die Gesprächsliste (neueste zuerst, laufendes Gespräch oben).
-fn gespraeche_liste(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
+    let mut suche = m.suche.clone();
     ui.horizontal(|ui| {
-        ui.set_height(18.0);
-        ui.add_space(20.0);
-        ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-        bausteine::ueberschrift(ui, f, "GESPRÄCHE");
-        let n =
-            m.gespraeche.len() + usize::from(matches!(m.gespraech, GespraechZustand::Laeuft(_)));
-        if n > 0 {
-            ui.label(
-                egui::RichText::new(n.to_string())
-                    .font(schrift_halbfett(11.0))
-                    .color(bausteine::mit_alpha(f.text_faint, 0.8)),
-            );
+        ui.add_space(thema::SPACE_4);
+        if ui
+            .add(
+                egui::TextEdit::singleline(&mut suche)
+                    .hint_text("Verlauf durchsuchen")
+                    .desired_width(ui.available_width() - thema::SPACE_4),
+            )
+            .changed()
+        {
+            a.push(Aktion::VerlaufSuche(suche));
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // Rechts denselben Rand lassen wie die Verlaufsliste, sonst ragt
-            // „+ Neues“ über den Rand zur Trennlinie.
-            ui.add_space(14.0);
-            if bausteine::textknopf(ui, f, "+ Neues", 11.5).clicked() {
-                a.push(Aktion::GespraechNeu);
-            }
-        });
     });
-    ui.add_space(6.0);
-    let laeuft_was = matches!(m.gespraech, GespraechZustand::Laeuft(_));
-    if !laeuft_was && m.gespraeche.is_empty() {
-        leer_gespraeche(ui, f);
+    ui.add_space(thema::SPACE_2);
+    let liste =
+        tonfeder_domain::verlauf::gemeinsam(&m.verlauf, &m.gespraeche, &m.mitschriften, &m.suche);
+    if liste.is_empty() && !m.nimmt_auf() {
+        if m.suche.is_empty() {
+            leer(ui, f);
+        } else {
+            ui.label("Keine Treffer");
+        }
         return;
     }
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
+            use tonfeder_domain::verlauf::Dokument;
+            ui.spacing_mut().item_spacing = vec2(0.0, thema::SPACE_1);
             if let GespraechZustand::Laeuft(l) = &m.gespraech {
                 gespraech_zeile(ui, m, f, a, &l.gespraech, true);
             }
-            for g in &m.gespraeche {
-                gespraech_zeile(ui, m, f, a, g, false);
+            for eintrag in liste {
+                match eintrag {
+                    Dokument::Gespraech(g) => gespraech_zeile(ui, m, f, a, g, false),
+                    Dokument::Mitschrift(ms) => mitschrift_zeile(ui, m, f, a, ms),
+                    Dokument::Diktat(e) => zeile(ui, m, f, e, a),
+                }
             }
-            ui.add_space(10.0);
-        });
-}
-
-/// Die Mitschriften (Mithören), neueste zuerst.
-fn mitschriften_liste(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
-    ui.horizontal(|ui| {
-        ui.set_height(18.0);
-        ui.add_space(20.0);
-        ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-        bausteine::ueberschrift(ui, f, "MITSCHRIFTEN");
-        if !m.mitschriften.is_empty() {
-            ui.label(
-                egui::RichText::new(m.mitschriften.len().to_string())
-                    .font(schrift_halbfett(11.0))
-                    .color(bausteine::mit_alpha(f.text_faint, 0.8)),
-            );
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.add_space(14.0);
-            if !m.mithoeren.laeuft && bausteine::textknopf(ui, f, "+ Neue", 11.5).clicked() {
-                a.push(Aktion::MitschriftNeu);
-            }
-        });
-    });
-    ui.add_space(6.0);
-    if m.mitschriften.is_empty() {
-        leer_liste(
-            ui,
-            f,
-            Icon::Ohr,
-            "Noch keine Mitschriften",
-            "Hör einer Quelle zu.",
-        );
-        return;
-    }
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
-            for ms in &m.mitschriften {
-                mitschrift_zeile(ui, m, f, a, ms);
-            }
-            ui.add_space(10.0);
         });
 }
 
 /// Eine Mitschrift als Karte: Titel, darunter Quelle und gehörte Zeit.
 fn mitschrift_zeile(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>, ms: &Mitschrift) {
     let breite = ui.available_width() - 20.0;
-    let gezeigt = m.mithoeren.mitschrift.id == ms.id;
+    let gezeigt = m.bereich == Bereich::Mithoeren && m.mithoeren.mitschrift.id == ms.id;
     let laeuft = gezeigt && m.mithoeren.laeuft;
     // Während des Zuhörens bleibt man bei der laufenden Mitschrift.
-    let aktiv = !m.mithoeren.laeuft && !gezeigt;
+    let aktiv = !m.beschaeftigt() && !gezeigt;
     ui.horizontal(|ui| {
         ui.add_space(10.0);
         let (rect, r) = ui.allocate_exact_size(
@@ -354,55 +293,6 @@ fn mitschrift_zeile(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>, ms
     });
 }
 
-/// Leere Liste: Symbol, Zeile, kleiner Hinweis.
-fn leer_liste(ui: &mut Ui, f: &Farben, icon: Icon, zeile: &str, hinweis: &str) {
-    let r = ui.max_rect();
-    let c = pos2(r.center().x, r.center().y - 20.0);
-    icon.malen(
-        ui,
-        Rect::from_center_size(c - vec2(0.0, 28.0), vec2(22.0, 22.0)),
-        f.text_faint,
-    );
-    ui.painter().text(
-        c,
-        Align2::CENTER_CENTER,
-        zeile,
-        schrift_mittel(12.5),
-        f.text_muted,
-    );
-    ui.painter().text(
-        c + vec2(0.0, 19.0),
-        Align2::CENTER_CENTER,
-        hinweis,
-        schrift(11.5),
-        f.text_faint,
-    );
-}
-
-fn leer_gespraeche(ui: &mut Ui, f: &Farben) {
-    let r = ui.max_rect();
-    let c = pos2(r.center().x, r.center().y - 20.0);
-    Icon::Personen.malen(
-        ui,
-        Rect::from_center_size(c - vec2(0.0, 28.0), vec2(22.0, 22.0)),
-        f.text_faint,
-    );
-    ui.painter().text(
-        c,
-        Align2::CENTER_CENTER,
-        "Noch keine Gespräche",
-        schrift_mittel(12.5),
-        f.text_muted,
-    );
-    ui.painter().text(
-        c + vec2(0.0, 19.0),
-        Align2::CENTER_CENTER,
-        "Schreib ein Gespräch mit.",
-        schrift(11.5),
-        f.text_faint,
-    );
-}
-
 fn gespraech_zeile(
     ui: &mut Ui,
     m: &Modell,
@@ -412,7 +302,7 @@ fn gespraech_zeile(
     laeuft: bool,
 ) {
     let breite = ui.available_width() - 20.0;
-    let aktiv = !matches!(m.gespraech, GespraechZustand::Laeuft(_));
+    let aktiv = !m.beschaeftigt();
     let jetzt = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())
@@ -449,7 +339,11 @@ fn gespraech_zeile(
         }
         // Titel (bzw. „Jetzt · Alles“).
         let titel = if laeuft {
-            format!("Jetzt · {}", g.quelle)
+            if matches!(&m.gespraech,GespraechZustand::Laeuft(l) if l.pausiert) {
+                format!("Pause · {}", g.quelle)
+            } else {
+                format!("Jetzt · {}", g.quelle)
+            }
         } else {
             g.titel.clone()
         };
@@ -541,7 +435,7 @@ fn leer(ui: &mut Ui, f: &Farben) {
     ui.painter().text(
         c,
         egui::Align2::CENTER_CENTER,
-        "Noch keine Diktate",
+        "Verlauf ist leer",
         schrift_mittel(12.5),
         f.text_muted,
     );
@@ -573,7 +467,8 @@ fn zeile(ui: &mut Ui, m: &Modell, f: &Farben, e: &Eintrag, a: &mut Vec<Aktion>) 
                 Sense::hover()
             },
         );
-        let gewaehlt = m.aktueller_eintrag.as_deref() == Some(e.id.as_str());
+        let gewaehlt =
+            m.bereich == Bereich::Diktate && m.aktueller_eintrag.as_deref() == Some(e.id.as_str());
         let ueber = ui.rect_contains_pointer(rect);
         let ecke = CornerRadius::same(9);
         if gewaehlt {

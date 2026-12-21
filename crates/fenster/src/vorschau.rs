@@ -205,6 +205,9 @@ pub fn szenen(plattform: Plattform, motor: Motor) -> Vec<(&'static str, Modell, 
     let mut lauf = basis.clone();
     lauf.bereich = Bereich::Gespraeche;
     lauf.gespraech = GespraechZustand::Laeuft(GespraechLauf {
+        versatz_ms: 0,
+        spuren: [0.3, 0.65],
+        pausiert: false,
         gespraech: gespraech_bsp(),
         systemton: true,
         systemton_hinweis: None,
@@ -242,6 +245,9 @@ pub fn szenen(plattform: Plattform, motor: Motor) -> Vec<(&'static str, Modell, 
     let mut schmal_lauf = basis.clone();
     schmal_lauf.bereich = Bereich::Gespraeche;
     schmal_lauf.gespraech = GespraechZustand::Laeuft(GespraechLauf {
+        versatz_ms: 0,
+        spuren: [0.3, 0.65],
+        pausiert: false,
         gespraech: viele.clone(),
         systemton: true,
         systemton_hinweis: None,
@@ -290,7 +296,25 @@ pub fn szenen(plattform: Plattform, motor: Motor) -> Vec<(&'static str, Modell, 
     let mut mith_quelle = mith_pause.clone();
     mith_quelle.offen = Offen::MithoerenQuelle;
 
+    let mut pause = lauf.clone();
+    if let GespraechZustand::Laeuft(l) = &mut pause.gespraech {
+        l.pausiert = true;
+        l.systemton = false;
+        l.offen.clear();
+    }
+    let mut still = lauf.clone();
+    if let GespraechZustand::Laeuft(l) = &mut still.gespraech {
+        l.systemton_hoerbar = false;
+        l.spuren[1] = 0.;
+        l.systemton_hinweis =
+            tonfeder_domain::gespraech::signalwarnung(12000, true, false).map(str::to_string);
+    }
+    let mut chronik = gespraeche_liste.clone();
+    chronik.offen = Offen::Chronik;
     let mut liste = vec![
+        ("45-verlauf", chronik, false),
+        ("43-gespraech-pause-schmal", pause, false),
+        ("44-gespraech-still-schmal", still, true),
         ("01-bereit", bereit, false),
         ("02-fertig", fertig.clone(), false),
         ("03-aufnahme", aufnahme, false),

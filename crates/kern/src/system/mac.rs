@@ -819,8 +819,12 @@ fn ausgabe_uid(name: &str) -> Option<String> {
 pub(crate) fn systemton_oeffnen(
     geteilt: &Arc<Mutex<super::SystemtonPuffer>>,
     geraet: Option<&str>,
+    ersatz_erlaubt: bool,
 ) -> Result<super::SystemtonStrom, String> {
-    let uid = geraet.and_then(ausgabe_uid);
+    let uid = match geraet {
+        Some(name) => super::ausgang_pruefen(name, ausgabe_uid(name), ersatz_erlaubt)?,
+        None => None,
+    };
     if let Some(name) = geraet {
         if uid.is_none() {
             crate::protokoll!("systemton: {name} fehlt, nehme Standardausgabe");

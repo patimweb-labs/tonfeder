@@ -10,7 +10,13 @@ use crate::modell::Modell;
 
 pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     let ganz = ui.available_rect_before_wrap();
-    let innen = Rect::from_min_max(ganz.min + vec2(36.0, 22.0), ganz.max - vec2(36.0, 22.0));
+    let schmal =
+        ganz.width() < thema::SIZE_KOMPAKT || ganz.height() < thema::SIZE_AUFNAHMEKNOPF * 2.;
+    let innen = if schmal {
+        ganz.shrink(thema::SPACE_3)
+    } else {
+        Rect::from_min_max(ganz.min + vec2(36.0, 22.0), ganz.max - vec2(36.0, 22.0))
+    };
     let mut u = ui.new_child(egui::UiBuilder::new().max_rect(innen));
     u.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let u = &mut u;
@@ -20,6 +26,14 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
         ui.set_height(22.0);
         ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
         bausteine::ueberschrift(ui, f, "TRANSKRIPT");
+        if schmal && !m.beschaeftigt() && !m.bearbeiten {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if bausteine::textknopf(ui, f, "Audiodatei öffnen", thema::FONT_SIZE_MD).clicked()
+                {
+                    a.push(Aktion::DateiWaehlen);
+                }
+            });
+        }
         if m.live {
             let (p, _) = ui.allocate_exact_size(vec2(6.0, 6.0), Sense::hover());
             bausteine::punkt(ui, p.center(), 6.0, f.akzent_normal, false);
@@ -31,7 +45,7 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
                 0.8,
             ));
         }
-        if m.bearbeiten {
+        if m.bearbeiten && !schmal {
             ui.label(
                 egui::RichText::new("· Bearbeiten — Änderungen landen im Verlauf")
                     .font(schrift(11.0))
@@ -41,7 +55,7 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
         if let Some(s) = m
             .statistik
             .as_ref()
-            .filter(|_| !m.erkennt && !m.bearbeiten && !m.live)
+            .filter(|_| !schmal && !m.erkennt && !m.bearbeiten && !m.live)
         {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
@@ -71,8 +85,12 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     u.add_space(14.0);
 
     // Papier.
-    let knopf_hoehe = 34.0;
-    let papier_h = (u.available_height() - 14.0 - knopf_hoehe).max(80.0);
+    let knopf_hoehe = if schmal || ui.ctx().content_rect().width() < thema::SIZE_DESKTOP {
+        thema::SIZE_TOUCH
+    } else {
+        thema::SIZE_KNOPF
+    };
+    let papier_h = (u.available_height() - 14.0 - knopf_hoehe).max(thema::SIZE_TOUCH);
     let (papier, _) = u.allocate_exact_size(vec2(u.available_width(), papier_h), Sense::hover());
     let hervor = m.bearbeiten || m.ziehen;
     let ecke = CornerRadius::same(thema::RADIUS_PAPIER as u8);
@@ -103,12 +121,20 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
         ),
         egui::StrokeKind::Inside,
     );
-    let text_rect = papier.shrink2(vec2(26.0, 22.0));
+    let text_rect = if schmal {
+        papier.shrink(thema::SPACE_3)
+    } else {
+        papier.shrink2(vec2(26.0, 22.0))
+    };
     let mut pu = u.new_child(egui::UiBuilder::new().max_rect(text_rect));
     if m.erkennt && m.transkript.is_empty() {
         gerippe(&mut pu, m, f);
     } else if m.transkript.is_empty() {
-        leer(&mut pu, f, papier);
+        if papier.height() < thema::SIZE_AUFNAHMEKNOPF + thema::SPACE_7 {
+            pu.centered_and_justified(|ui| ui.label("Sprich einfach los."));
+        } else {
+            leer(&mut pu, f, papier);
+        }
     } else if m.bearbeiten {
         let mut text = m.transkript.clone();
         let r = pu.add_sized(
@@ -192,18 +218,34 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     u.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
         let da = !m.transkript.is_empty() && !m.live;
-        if knopf(ui, f, Knopfart::Haupt, Some(Icon::Kopieren), "Kopieren", da).clicked() {
+        if knopf(
+            ui,
+            f,
+            Knopfart::Haupt,
+            (!schmal).then_some(Icon::Kopieren),
+            "Kopieren",
+            da,
+        )
+        .clicked()
+        {
             a.push(Aktion::Kopieren);
         }
-        if knopf(ui, f, Knopfart::Geist, Some(Icon::Sichern), "Sichern …", da).clicked() {
-            a.push(Aktion::Sichern);
-        }
+        super::export(ui, f, da, a);
         let (icon, text) = if m.bearbeiten {
             (Icon::Haken, "Fertig")
         } else {
             (Icon::Bearbeiten, "Bearbeiten")
         };
-        if knopf(ui, f, Knopfart::Geist, Some(icon), text, da && !m.erkennt).clicked() {
+        if knopf(
+            ui,
+            f,
+            Knopfart::Geist,
+            (!schmal).then_some(icon),
+            text,
+            da && !m.erkennt,
+        )
+        .clicked()
+        {
             a.push(Aktion::BearbeitenUmschalten);
         }
     });

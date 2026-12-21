@@ -473,6 +473,8 @@ pub struct Einstellungen {
     /// Eingabegerät für den Gesprächs-Mitschnitt; `None` heißt: das
     /// Diktat-Mikrofon (Vorgabe). `Some(name)` wählt ein eigenes Gerät.
     pub gespraech_mikrofon: Option<String>,
+    /// None schaltet nur den Rechnerton aus.
+    pub gespraech_system: Option<crate::mithoeren::Quelle>,
     /// Linux ohne Lesezugriff auf Tastatur/Maus: die Taste stattdessen als
     /// Kurzbefehl des Desktops (Portal) vergeben. Nur auf ausdrücklichen Wunsch,
     /// sonst kämen Freigabe-Karte und Desktop-Dialog gleichzeitig.
@@ -527,6 +529,7 @@ impl Default for Einstellungen {
             sprache: "de".into(),
             mikrofon: None,
             gespraech_mikrofon: None,
+            gespraech_system: Some(crate::mithoeren::Quelle::default()),
             linux_kurzbefehl: false,
             ptt_an: false,
             ptt_taste: Taste::WahlRechts,

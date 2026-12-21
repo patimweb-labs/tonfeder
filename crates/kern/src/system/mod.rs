@@ -941,6 +941,8 @@ impl LeseFaden {
 pub enum SystemtonZiel {
     /// Was ein Ausgabegerät abspielt (`None` = alles bzw. Standardausgabe).
     Ausgang(Option<String>),
+    /// Eine ausdrücklich gewählte Gesprächsquelle darf nicht still auf einen anderen Ausgang wechseln.
+    Gespraechsausgang(String),
     /// Nur ein Programm ([`tonfeder_domain::mithoeren::Programm::kennung`]).
     Programm(String),
 }
@@ -1065,7 +1067,10 @@ impl Systemton {
             .spawn(move || {
                 let geoeffnet = match &ziel {
                     SystemtonZiel::Ausgang(geraet) => {
-                        plattform::systemton_oeffnen(&g, geraet.as_deref())
+                        plattform::systemton_oeffnen(&g, geraet.as_deref(), true)
+                    }
+                    SystemtonZiel::Gespraechsausgang(name) => {
+                        plattform::systemton_oeffnen(&g, Some(name), false)
                     }
                     SystemtonZiel::Programm(kennung) => plattform::programm_oeffnen(&g, kennung),
                 };
@@ -1202,6 +1207,27 @@ mod abmisch_tests {
         assert!((spitze_db(&[0.0, -1.0]) - 0.0).abs() < 1e-4);
         assert!((spitze_db(&[0.1]) + 20.0).abs() < 1e-3);
     }
+}
+
+/// Nur bei automatischer Auswahl darf ein fehlendes Gerät ersetzt werden.
+fn ausgang_pruefen<T>(
+    name: &str,
+    geraet: Option<T>,
+    ersatz_erlaubt: bool,
+) -> Result<Option<T>, String> {
+    if geraet.is_none() && !ersatz_erlaubt {
+        return Err(format!(
+            "Der gewählte Ausgang „{name}“ fehlt. Wähle das Gerät der Gesprächs-App."
+        ));
+    }
+    Ok(geraet)
+}
+
+#[test]
+fn gespraech_wechselt_nicht_unbemerkt_die_quelle() {
+    assert!(ausgang_pruefen::<()>("Headset", None, false).is_err());
+    assert_eq!(ausgang_pruefen::<()>("Headset", None, true), Ok(None));
+    assert_eq!(ausgang_pruefen("Headset", Some(1), false), Ok(Some(1)));
 }
 
 #[cfg(test)]

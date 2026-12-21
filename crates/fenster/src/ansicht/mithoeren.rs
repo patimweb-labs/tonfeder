@@ -52,6 +52,35 @@ fn zustand(m: &Modell) -> &'static str {
 }
 
 fn band(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
+    if ui.available_width() < thema::SIZE_KOMPAKT {
+        egui::Frame::new()
+            .inner_margin(Margin::same(thema::SPACE_3 as i8))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::splat(thema::SPACE_2);
+                ui.horizontal_wrapped(|ui| {
+                    let name = if m.mithoeren.laeuft {
+                        "Pausieren"
+                    } else {
+                        "Fortsetzen"
+                    };
+                    if knopf(
+                        ui,
+                        f,
+                        Knopfart::Haupt,
+                        None,
+                        name,
+                        m.mithoeren.laeuft || m.mithoeren_startbar(),
+                    )
+                    .clicked()
+                    {
+                        a.push(Aktion::MithoerenUmschalten);
+                    }
+                    ui.label(m.mithoeren_uhr());
+                });
+                quellenchip(ui, m, f, a);
+            });
+        return;
+    }
     let breite = ui.available_width();
     // Wie das Diktat: oben 28, Inhalt 152, unten 24.
     let hoehe = 28.0 + 152.0 + 24.0;
@@ -398,36 +427,27 @@ fn dokument(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-        let links = ui.cursor().min.x;
-        ui.add_space(14.0);
-        let text = ui.label(
-            egui::RichText::new("Nur Text wird gespeichert, kein Audio.")
-                .font(schrift(12.0))
-                .color(f.text_faint),
-        );
-        // Auf der Höhe des Textes, nicht am oberen Rand der Zeile.
-        Icon::Hinweis.malen(
-            ui,
-            Rect::from_center_size(
-                egui::pos2(links + 6.0, text.rect.center().y),
-                vec2(12.0, 12.0),
-            ),
-            f.text_faint,
-        );
+        if ui.available_width() >= thema::SIZE_FORMULAR {
+            let links = ui.cursor().min.x;
+            ui.add_space(14.0);
+            let text = ui.label(
+                egui::RichText::new("Nur Text wird gespeichert, kein Audio.")
+                    .font(schrift(12.0))
+                    .color(f.text_faint),
+            );
+            // Auf der Höhe des Textes, nicht am oberen Rand der Zeile.
+            Icon::Hinweis.malen(
+                ui,
+                Rect::from_center_size(
+                    egui::pos2(links + 6.0, text.rect.center().y),
+                    vec2(12.0, 12.0),
+                ),
+                f.text_faint,
+            );
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let aktiv = !ms.ist_leer();
-            if knopf(
-                ui,
-                f,
-                Knopfart::Geist,
-                Some(Icon::Sichern),
-                "Als Markdown sichern …",
-                aktiv,
-            )
-            .clicked()
-            {
-                a.push(Aktion::MitschriftAlsMarkdown);
-            }
+            super::export(ui, f, aktiv, a);
             if knopf(
                 ui,
                 f,

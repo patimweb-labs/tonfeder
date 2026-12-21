@@ -299,18 +299,21 @@ fn standard_monitor(host: &cpal::Host) -> Result<cpal::Device, String> {
 pub(crate) fn systemton_oeffnen(
     geteilt: &std::sync::Arc<std::sync::Mutex<super::SystemtonPuffer>>,
     geraet: Option<&str>,
+    ersatz_erlaubt: bool,
 ) -> Result<super::SystemtonStrom, String> {
     use cpal::traits::{DeviceTrait, StreamTrait};
     let host = super::mikrofon_host();
     let mut ersatz = false;
     let device = match geraet {
-        Some(name) => match super::ausgabegeraet_suchen(name) {
-            Some(d) => d,
-            None => {
-                ersatz = true;
-                standard_monitor(&host)?
+        Some(name) => {
+            match super::ausgang_pruefen(name, super::ausgabegeraet_suchen(name), ersatz_erlaubt)? {
+                Some(d) => d,
+                None => {
+                    ersatz = true;
+                    standard_monitor(&host)?
+                }
             }
-        },
+        }
         None => standard_monitor(&host)?,
     };
     if ersatz {

@@ -94,15 +94,24 @@ Alles läuft lokal, gespeichert wird nur Text, nie Audio. Bitte informiere alle
 Teilnehmenden, dass mitgeschrieben wird. Auf dem Mac braucht der Systemton
 macOS 14.2 oder neuer; davor schreibt Tonfeder nur dein Mikrofon mit.
 
-## Mithören
+### Tonquellen wählen
 
-Im Bereich „Mithören“ schreibt Tonfeder fortlaufend mit, was über eine Quelle
-läuft — etwa ein Webinar oder einen Podcast. Quelle ist ein Ausgang (alles, was
-der Rechner abspielt, oder ein bestimmtes Gerät), ein einzelnes Programm oder ein
-Mikrofon. Gestartet und pausiert wird mit dem großen Knopf; nach einer Pause geht
-es in derselben Mitschrift weiter, auch bei geschlossenem Fenster. Gespeichert
-wird nur Text. Einzelne Programme: macOS ab 14.2, Windows 10 ab Version 2004,
-Linux mit PipeWire.
+Wähle unter **Mitschreiben** den Rechnerton deiner Gesprächs-App. Windows
+und macOS erfassen in der Voreinstellung alle Ausgänge, Linux den
+PipeWire-Standardausgang. Nutzt der Anruf ein anderes Gerät, wähle das
+Headset direkt. Für eine einzelne App starte dort die Wiedergabe und klicke
+auf **Aktualisieren**. Schalte für ein Webinar dein Mikrofon aus oder für
+eine Sprachnotiz den Rechnerton.
+
+Prüfe während des Anrufs beide Pegel. Bei fehlendem Systemton kannst du
+pausieren, den Ausgang ändern und dieselbe Mitschrift fortsetzen. Eine
+stille Gegenstelle allein ist kein Gerätefehler. Bereits verpasste Worte
+lassen sich aus dem gespeicherten Text nicht wiederherstellen.
+
+Der gemeinsame Verlauf durchsucht Diktate, Gespräche und ältere Mitschriften.
+Neue Mitschriften verwenden den Gesprächsspeicher, seine Aufbewahrungsfrist
+und bei aktiviertem MCP dessen Lesezugriff. Der Export bietet TXT, Markdown
+und SRT. Diktate ohne Abschnittszeiten erhalten einen SRT-Eintrag.
 
 ## Gespräche für KI-Assistenten (MCP)
 
@@ -185,6 +194,19 @@ unberührt.
 - Das Protokoll enthält Zeiten und Fehler, nie diktierten Text.
 
 ## Entwicklung
+
+Bei schmalen Fenstern wandert die Navigation an den unteren Rand. Die
+Vorschautests prüfen zentrale Aktionen bis hinunter zu 320 × 480 Punkten.
+`cargo test -p tonfeder-fenster --test vorschau kompakt` schreibt Bilder
+für Telefon, Tablet und Querformat nach `target/vorschau/`. Die Tests
+simulieren Fenstergrößen auf dem Desktop.
+
+Unter Linux prüft `bash Scripts/test-gespraech-linux.sh` mit PipeWire,
+WirePlumber, D-Bus und Python 3, ob zwei unterschiedliche Testtöne in den
+richtigen Spuren ankommen. Der Test verwendet virtuelle Geräte. Für einen
+Gerätetest mit laufender Wiedergabe und Standardmikrofon setze
+`TONFEDER_TEST_MIKRO` auf eine leere Zeichenkette und führe
+`cargo test -p tonfeder-kern --test gespraech_ton -- --ignored` aus.
 
 Eine Rust/egui-App für alle drei Systeme, aufgebaut nach derselben Vorlage wie
 [mcp-quiver](https://github.com/patimweb-labs/mcp-quiver): Datenmodell als einzige

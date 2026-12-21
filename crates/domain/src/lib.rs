@@ -4,6 +4,7 @@
 
 pub mod aktualisierung;
 pub mod einstellungen;
+pub mod export;
 pub mod gespraech;
 pub mod katalog;
 pub mod klang;

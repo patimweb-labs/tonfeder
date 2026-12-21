@@ -414,6 +414,30 @@ pub fn zusammenfuehren(mikro: Vec<Abschnitt>, system: Vec<Abschnitt>) -> Vec<Abs
         .collect()
 }
 
+/// Eine stille Gegenstelle ist kein Gerätefehler. Nur warnen, nie
+/// deswegen eine laufende Aufnahme abbrechen.
+pub fn signalwarnung(ms: u64, daten: bool, gehoert: bool) -> Option<&'static str> {
+    match (ms, daten, gehoert) {
+        (_, _, true) | (0..=4999, _, _) => None,
+        (_, false, _) => {
+            Some("Noch keine Audiodaten vom Rechner. Prüfe den Ausgang der Gesprächs-App.")
+        }
+        (10000.., true, _) => Some(
+            "Bisher kein hörbarer Systemton. Wenn jemand spricht, prüfe den gewählten Ausgang.",
+        ),
+        _ => None,
+    }
+}
+
+#[test]
+fn stille_und_ausbleibende_daten_unterscheiden() {
+    assert_eq!(signalwarnung(4999, false, false), None);
+    assert!(signalwarnung(5000, false, false).is_some());
+    assert_eq!(signalwarnung(5000, true, false), None);
+    assert!(signalwarnung(10000, true, false).is_some());
+    assert_eq!(signalwarnung(12000, true, true), None);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

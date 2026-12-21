@@ -1179,7 +1179,11 @@ pub(crate) fn systemton_hinweis() -> Option<&'static str> {
 pub(crate) fn systemton_oeffnen(
     geteilt: &std::sync::Arc<std::sync::Mutex<super::SystemtonPuffer>>,
     geraet: Option<&str>,
+    ersatz_erlaubt: bool,
 ) -> Result<super::SystemtonStrom, String> {
+    if let Some(name) = geraet.filter(|_| !ersatz_erlaubt) {
+        super::ausgang_pruefen(name, super::ausgabegeraet_suchen(name), ersatz_erlaubt)?;
+    }
     if let Ok(mut g) = geteilt.lock() {
         // Die Quellen rechnen selbst auf 16 kHz um; hier kommt fertig Gemischtes an.
         g.umrechner = None;

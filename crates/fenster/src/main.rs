@@ -9,7 +9,7 @@
 use tonfeder_fenster::logik::App;
 use tonfeder_fenster::modell::Plattform;
 use tonfeder_kern::aktualisierung;
-use tonfeder_oberflaeche::egui;
+use tonfeder_oberflaeche::{egui, thema};
 
 struct Fenster(App);
 
@@ -118,7 +118,7 @@ fn main() -> eframe::Result {
         .with_title("Tonfeder")
         .with_app_id("com.patimweb.Tonfeder")
         .with_inner_size([1080.0, 700.0])
-        .with_min_inner_size([960.0, 620.0])
+        .with_min_inner_size([thema::SIZE_MINIMUM, thema::SIZE_MIN_HOEHE])
         .with_drag_and_drop(true)
         .with_visible(!versteckt);
     if let Some(s) = symbol {

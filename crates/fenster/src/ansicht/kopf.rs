@@ -42,9 +42,21 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
         fensterknoepfe(ui, f, a);
         ui.add_space(8.0);
     }
+    if breite < thema::SIZE_KOMPAKT {
+        if breite >= thema::SIZE_CHRONIK || m.plattform.eigene_fensterknoepfe() {
+            motor_pille(ui, m, f, a);
+        } else {
+            ui.label(
+                egui::RichText::new("Tonfeder")
+                    .font(schrift_halbfett(thema::FONT_SIZE_LG))
+                    .color(f.text_default),
+            );
+        }
+        return;
+    }
     motor_pille(ui, m, f, a);
-    let r = pille(ui, f, None, Some(Icon::Schloss), "Offline")
-        .on_hover_text("Nach dem Modelldownload spricht Tonfeder mit niemandem mehr.");
+    let r = pille(ui, f, None, Some(Icon::Schloss), "Lokal")
+        .on_hover_text("Die Spracherkennung läuft auf diesem Rechner.");
     let _ = r;
     ptt_pille(ui, m, f, a);
 }
@@ -89,10 +101,7 @@ fn motor_pille(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
         (_, Bildschirm::Vorbereiten) => (f.warnung_normal, format!("{titel} · prüft")),
         (_, Bildschirm::Aufnahme) => (f.akzent_normal, "Hört zu".into()),
         (_, Bildschirm::Erkennt) => (f.warnung_normal, "Dekodiert …".into()),
-        _ => (
-            f.ok_normal,
-            format!("{titel} · {}", m.modell().motor.rechenort()),
-        ),
+        _ => (f.ok_normal, titel.to_string()),
     };
     let r = pille(ui, f, Some(farbe), None, &text).on_hover_text("Modell wechseln");
     if r.clicked() {
@@ -341,6 +350,32 @@ pub fn freigabe_hinweis(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>
 
 /// Ein Problem mit der Aktion, die es behebt.
 pub fn banner(ui: &mut Ui, f: &Farben, p: &Problem, a: &mut Vec<Aktion>) {
+    if ui.available_width() < thema::SIZE_KOMPAKT {
+        egui::Frame::new()
+            .fill(f.akzent_sanft)
+            .inner_margin(egui::Margin::same(thema::SPACE_2 as i8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::vertical()
+                    .max_height(thema::SIZE_NAVIGATION)
+                    .show(ui, |ui| {
+                        ui.add(egui::Label::new(&p.text).wrap());
+                    });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::splat(thema::SPACE_2);
+                    if let Some(aktion) = p.aktion {
+                        if knopf(ui, f, Knopfart::GeistKlein, None, aktion.titel(), true).clicked()
+                        {
+                            a.push(Aktion::ProblemLoesen(aktion));
+                        }
+                    }
+                    if knopf(ui, f, Knopfart::GeistKlein, None, "Ausblenden", true).clicked() {
+                        a.push(Aktion::ProblemWeg);
+                    }
+                });
+            });
+        return;
+    }
     ui.add_space(14.0);
     let breite = ui.available_width() - 56.0;
     ui.horizontal(|ui| {
