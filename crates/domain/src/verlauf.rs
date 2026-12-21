@@ -121,6 +121,42 @@ pub fn dauer(sekunden: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+use crate::{gespraech::Gespraech, mithoeren::Mitschrift};
+
+pub enum Dokument<'a> {
+    Diktat(&'a Eintrag),
+    Gespraech(&'a Gespraech),
+    Mitschrift(&'a Mitschrift),
+}
+
+pub fn gemeinsam<'a>(
+    verlauf: &'a Verlauf,
+    gespraeche: &'a [Gespraech],
+    mitschriften: &'a [Mitschrift],
+    suche: &str,
+) -> Vec<Dokument<'a>> {
+    let suche = suche.trim().to_lowercase();
+    let passt = |s: &str| suche.is_empty() || s.to_lowercase().contains(&suche);
+    let mut alle = Vec::new();
+    for e in &verlauf.eintraege {
+        if passt(&e.text) {
+            alle.push((e.unix_sekunden(), Dokument::Diktat(e)));
+        }
+    }
+    for g in gespraeche {
+        if passt(&g.titel) || passt(&g.quelle) || g.abschnitte.iter().any(|a| passt(&a.text)) {
+            alle.push((g.beginn as f64, Dokument::Gespraech(g)));
+        }
+    }
+    for m in mitschriften {
+        if passt(&m.titel) || passt(&m.quelle) || m.absaetze.iter().any(|a| passt(&a.text)) {
+            alle.push((m.beginn as f64, Dokument::Mitschrift(m)));
+        }
+    }
+    alle.sort_by(|a, b| b.0.total_cmp(&a.0));
+    alle.into_iter().map(|(_, d)| d).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +178,27 @@ mod tests {
         eintrag
     }
 
+    #[test]
+    fn gemeinsamer_verlauf_mischt_zeitformate_und_sucht() {
+        let v = Verlauf {
+            eintraege: vec![e_unix("a", 200.)],
+        };
+        let g = [Gespraech {
+            beginn: 300,
+            titel: "Projekt".into(),
+            ..Default::default()
+        }];
+        let ms = [Mitschrift::neu("m".into(), 100, "Alt".into())];
+        assert!(matches!(
+            gemeinsam(&v, &g, &ms, "").as_slice(),
+            [
+                Dokument::Gespraech(_),
+                Dokument::Diktat(_),
+                Dokument::Mitschrift(_)
+            ]
+        ));
+        assert_eq!(gemeinsam(&v, &g, &ms, "PROJEKT").len(), 1);
+    }
     #[test]
     fn neuester_zuerst_und_grenze() {
         let mut v = Verlauf::default();

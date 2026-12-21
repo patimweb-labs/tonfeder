@@ -5,6 +5,7 @@ mod einfuehrung;
 mod einstellungen;
 mod gespraeche;
 mod hud;
+mod kompakt;
 mod kopf;
 mod mithoeren;
 mod rekorder;
@@ -22,25 +23,29 @@ pub fn zeichnen(wurzel: &mut egui::Ui, m: &Modell, f: &Farben) -> Vec<Aktion> {
     let mut a = Vec::new();
     let ctx = wurzel.ctx().clone();
     let ctx = &ctx;
-    egui::Panel::left("seitenleiste")
-        .exact_size(thema::SIZE_SEITENLEISTE)
-        .resizable(false)
-        .show_separator_line(false)
-        .frame(
-            egui::Frame::new()
-                .fill(f.bg_canvas)
-                .inner_margin(Margin::ZERO),
-        )
-        .show(wurzel, |ui| {
-            seitenleiste::zeichnen(ui, m, f, &mut a);
-            // Trennlinie rechts.
-            let r = ui.max_rect();
-            ui.painter().vline(
-                r.right() - 0.5,
-                r.y_range(),
-                Stroke::new(thema::SIZE_RAND, f.border_subtle),
-            );
-        });
+    if wurzel.available_width() < thema::SIZE_DESKTOP {
+        kompakt::navigation(wurzel, m, f, &mut a);
+    } else {
+        egui::Panel::left("seitenleiste")
+            .exact_size(thema::SIZE_SEITENLEISTE)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(f.bg_canvas)
+                    .inner_margin(Margin::ZERO),
+            )
+            .show(wurzel, |ui| {
+                seitenleiste::zeichnen(ui, m, f, &mut a);
+                // Trennlinie rechts.
+                let r = ui.max_rect();
+                ui.painter().vline(
+                    r.right() - 0.5,
+                    r.y_range(),
+                    Stroke::new(thema::SIZE_RAND, f.border_subtle),
+                );
+            });
+    }
     egui::CentralPanel::default()
         .frame(
             egui::Frame::new()
@@ -50,7 +55,9 @@ pub fn zeichnen(wurzel: &mut egui::Ui, m: &Modell, f: &Farben) -> Vec<Aktion> {
         .show(wurzel, |ui| {
             let ganz = ui.max_rect();
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            kopf::zeichnen(ui, m, f, &mut a);
+            if ui.available_height() >= thema::SIZE_MINIMUM || m.plattform.eigene_fensterknoepfe() {
+                kopf::zeichnen(ui, m, f, &mut a);
+            }
             if let Some(p) = &m.problem {
                 kopf::banner(ui, f, p, &mut a);
             }
@@ -81,12 +88,13 @@ pub fn zeichnen(wurzel: &mut egui::Ui, m: &Modell, f: &Farben) -> Vec<Aktion> {
         einstellungen::zeichnen(ctx, m, f, reiter, &mut a);
     }
     match m.offen {
+        Offen::Chronik => kompakt::chronik(ctx, m, f, &mut a),
         Offen::VerlaufLeeren => bestaetigen(
             ctx,
             f,
-            "Den ganzen Verlauf löschen?",
-            "Die Texte sind danach weg. Gespeicherte Aufnahmen bleiben im Aufnahmeordner.",
-            "Verlauf löschen",
+            "Alle Diktate löschen?",
+            "Mitschriften und gespeicherte Audiodateien bleiben erhalten.",
+            "Diktate löschen",
             Aktion::VerlaufLeeren,
             &mut a,
         ),
@@ -131,13 +139,22 @@ pub fn zeichnen(wurzel: &mut egui::Ui, m: &Modell, f: &Farben) -> Vec<Aktion> {
 /// Kurze Bestätigung unten rechts („In die Zwischenablage kopiert“).
 fn hinweis(ui: &egui::Ui, f: &Farben, flaeche: egui::Rect, text: &str) {
     use tonfeder_oberflaeche::icons::Icon;
-    let g = ui.painter().layout_no_wrap(
+    let g = ui.painter().layout(
         text.to_string(),
-        thema::schrift_mittel(12.5),
+        thema::schrift_mittel(thema::FONT_SIZE_MD),
         f.text_default,
+        (flaeche.width() - thema::SIZE_AUFNAHMEKNOPF).max(thema::SIZE_TOUCH),
     );
-    let groesse = vec2(14.0 + 13.0 + 7.0 + g.size().x + 14.0, 34.0);
-    let rect = egui::Rect::from_min_size(flaeche.max - groesse - vec2(36.0, 25.0), groesse);
+    let groesse = vec2(
+        14.0 + 13.0 + 7.0 + g.size().x + 14.0,
+        (g.size().y + thema::SPACE_3).max(thema::SIZE_KNOPF),
+    );
+    let rand = if flaeche.width() < thema::SIZE_DESKTOP {
+        vec2(thema::SPACE_4, thema::SIZE_NAVIGATION + thema::SPACE_3)
+    } else {
+        vec2(thema::SPACE_7, thema::SPACE_6)
+    };
+    let rect = egui::Rect::from_min_size(flaeche.max - groesse - rand, groesse);
     let p = ui.painter();
     p.rect_filled(
         rect.translate(vec2(0.0, 4.0)).expand(2.0),
@@ -187,7 +204,7 @@ fn bestaetigen(
                 .inner_margin(Margin::same(20)),
         )
         .show(ctx, |ui| {
-            ui.set_width(320.0);
+            ui.set_width(thema::SIZE_MINIMUM.min(ctx.content_rect().width() - thema::SPACE_7 * 2.));
             ui.label(
                 egui::RichText::new(titel)
                     .font(thema::schrift_halbfett(thema::FONT_SIZE_XL))
@@ -212,5 +229,40 @@ fn bestaetigen(
         });
     if modal.should_close() && !a.contains(&Aktion::Schliessen) {
         a.push(Aktion::Schliessen);
+    }
+}
+
+fn export(ui: &mut egui::Ui, f: &Farben, aktiv: bool, a: &mut Vec<Aktion>) {
+    use tonfeder_domain::export::Format;
+    use tonfeder_oberflaeche::{
+        bausteine::{knopf, menuezeile, Knopfart},
+        icons::Icon,
+    };
+    let r = knopf(
+        ui,
+        f,
+        Knopfart::Geist,
+        (ui.ctx().content_rect().width() >= thema::SIZE_KOMPAKT).then_some(Icon::Sichern),
+        if ui.ctx().content_rect().width() < thema::SIZE_KOMPAKT {
+            "Export"
+        } else {
+            "Exportieren …"
+        },
+        aktiv,
+    );
+    if aktiv {
+        egui::Popup::menu(&r).show(|ui| {
+            ui.set_min_width(thema::SIZE_SEITENLEISTE);
+            for (name, format) in [
+                ("Text (.txt)", Format::Text),
+                ("Markdown (.md)", Format::Markdown),
+                ("Untertitel (.srt)", Format::Srt),
+            ] {
+                if menuezeile(ui, f, name, None, false, true).clicked() {
+                    a.push(Aktion::Sichern(format));
+                    ui.close();
+                }
+            }
+        });
     }
 }

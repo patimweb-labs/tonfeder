@@ -179,12 +179,26 @@ pub fn aufklapp(
     optionen: &[&str],
     aktiv: bool,
 ) -> Option<usize> {
-    let g = ui
-        .painter()
-        .layout_no_wrap(aktuell.to_string(), schrift(12.5), f.text_default);
-    let breite = g.size().x + 12.0 + 8.0 + 12.0 + 10.0;
+    let zusatz = thema::SPACE_3 * 2. + thema::SPACE_2 + thema::SPACE_3;
+    let mut job = egui::text::LayoutJob::simple(
+        aktuell.into(),
+        schrift(thema::FONT_SIZE_MD),
+        f.text_default,
+        (ui.available_width() - zusatz).max(thema::SIZE_TOUCH),
+    );
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let g = ui.painter().layout_job(job);
+    let breite = g.size().x + zusatz;
     let (rect, r) = ui.allocate_exact_size(
-        vec2(breite, 26.0),
+        vec2(
+            breite,
+            if ui.ctx().content_rect().width() < thema::SIZE_KOMPAKT {
+                thema::SIZE_TOUCH
+            } else {
+                26.0
+            },
+        ),
         if aktiv {
             Sense::click()
         } else {
@@ -246,14 +260,21 @@ pub fn aufklapp(
                 .inner_margin(egui::Margin::same(5)),
         )
         .show(|ui| {
-            ui.set_min_width(breite.max(180.0));
+            ui.set_width(
+                (ui.ctx().content_rect().width() - thema::SPACE_7 * 2.)
+                    .min(breite.max(thema::SIZE_SEITENLEISTE)),
+            );
             ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
-            for (i, o) in optionen.iter().enumerate() {
-                if bausteine::menuezeile(ui, f, o, None, *o == aktuell, true).clicked() {
-                    neu = Some(i);
-                    ui.close();
-                }
-            }
+            egui::ScrollArea::vertical()
+                .max_height(ui.ctx().content_rect().height() / 2.)
+                .show(ui, |ui| {
+                    for (i, o) in optionen.iter().enumerate() {
+                        if bausteine::menuezeile(ui, f, o, None, *o == aktuell, true).clicked() {
+                            neu = Some(i);
+                            ui.close();
+                        }
+                    }
+                });
         });
     neu
 }

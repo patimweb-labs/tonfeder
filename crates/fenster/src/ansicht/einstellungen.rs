@@ -30,10 +30,11 @@ pub fn zeichnen(ctx: &egui::Context, m: &Modell, f: &Farben, reiter: Reiter, a: 
                 .inner_margin(Margin::ZERO),
         )
         .show(ctx, |ui| {
-            ui.set_width(560.0);
+            ui.set_width(thema::SIZE_FORMULAR.min(ctx.content_rect().width() - thema::SPACE_4));
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             leiste(ui, m, f, reiter, a);
-            let hoehe = (ctx.content_rect().height() - 180.0).clamp(300.0, 560.0);
+            let hoehe = (ctx.content_rect().height() - thema::SIZE_NAVIGATION * 2.)
+                .clamp(thema::SIZE_AUFNAHMEKNOPF, thema::SIZE_FORMULAR);
             egui::ScrollArea::vertical()
                 .max_height(hoehe)
                 .min_scrolled_height(hoehe)
@@ -63,7 +64,7 @@ pub fn zeichnen(ctx: &egui::Context, m: &Modell, f: &Farben, reiter: Reiter, a: 
 }
 
 fn leiste(ui: &mut Ui, m: &Modell, f: &Farben, aktiv: Reiter, a: &mut Vec<Aktion>) {
-    let (rect, _) = ui.allocate_exact_size(vec2(560.0, 74.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
     ui.painter().rect_filled(
         rect,
         CornerRadius {
@@ -86,7 +87,7 @@ fn leiste(ui: &mut Ui, m: &Modell, f: &Farben, aktiv: Reiter, a: &mut Vec<Aktion
         schrift_halbfett(13.0),
         f.text_default,
     );
-    let breite = 92.0;
+    let breite = 92.0_f32.min(rect.width() / Reiter::ALLE.len() as f32);
     let start = rect.center().x - breite * 2.0;
     for (i, r) in Reiter::ALLE.into_iter().enumerate() {
         let feld = Rect::from_min_size(
@@ -202,6 +203,20 @@ fn zeile(ui: &mut Ui, f: &Farben, trenner: bool, titel: &str, rechts: impl FnOnc
             Stroke::new(1.0, f.border_subtle),
         );
     }
+    if ui.ctx().content_rect().width() < thema::SIZE_FORMULAR {
+        ui.add_space(thema::SPACE_2);
+        ui.label(
+            egui::RichText::new(titel)
+                .font(schrift_mittel(thema::FONT_SIZE_MD))
+                .color(f.text_default),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.set_min_height(thema::SIZE_TOUCH);
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(thema::SPACE_2);
+            rechts(ui);
+        });
+        return;
+    }
     ui.horizontal(|ui| {
         ui.set_min_height(38.0);
         ui.label(
@@ -233,6 +248,20 @@ fn zeile_mit_hinweis(
             Stroke::new(1.0, f.border_subtle),
         );
     }
+    if ui.ctx().content_rect().width() < thema::SIZE_FORMULAR {
+        ui.add_space(thema::SPACE_2);
+        ui.label(
+            egui::RichText::new(titel)
+                .font(schrift_mittel(thema::FONT_SIZE_MD))
+                .color(f.text_default),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.set_min_height(thema::SIZE_TOUCH);
+            ui.spacing_mut().item_spacing = egui::Vec2::splat(thema::SPACE_2);
+            rechts(ui);
+        });
+        return;
+    }
     ui.horizontal(|ui| {
         ui.set_min_height(38.0);
         ui.label(
@@ -251,7 +280,7 @@ fn zeile_mit_hinweis(
 fn allgemein(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     aktualisierung(ui, m, f, a);
     let k = m.modell();
-    let fuss = format!("{} erkennt die Sprache selbst. Die Auswahl zeigt im Hauptfenster nur die Fehlerrate für deine Sprache.", k.titel);
+    let fuss = format!("{} erkennt die Sprache selbst. Die Auswahl ist eine Anzeigehilfe. Die Fehlerrate findest du im Sprachmenü.", k.titel);
     gruppe(ui, f, None, Some(&fuss), |ui| {
         zeile(ui, f, false, "Mikrofon", |ui| {
             let mut namen: Vec<&str> = vec!["Systemvorgabe"];
@@ -702,7 +731,7 @@ fn modellzeile(
     let aktiv = m.modell().id == k.id && m.ist_installiert(k);
     let laedt = m.laedt == Some(k.id);
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 0.0);

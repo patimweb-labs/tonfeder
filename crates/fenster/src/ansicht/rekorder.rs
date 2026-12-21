@@ -13,14 +13,20 @@ use crate::modell::{Bildschirm, Modell, Offen, Plattform};
 pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     let breite = ui.available_width();
     // Oben 28, Inhalt (Uhr 48, Welle 8+54, Chips 12+30) 152, unten 24.
-    let hoehe = 28.0 + 152.0 + 24.0;
+    let kurz = ui.available_height() < thema::SIZE_CHRONIK;
+    let hoehe = if kurz {
+        thema::SIZE_AUFNAHMEKNOPF + thema::SPACE_5 * 2.
+    } else {
+        28.0 + 152.0 + 24.0
+    };
     let (rect, _) = ui.allocate_exact_size(vec2(breite, hoehe), Sense::hover());
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
         Stroke::new(thema::SIZE_RAND, f.border_subtle),
     );
-    let innen = rect.shrink2(vec2(36.0, 0.0));
+    let schmal = breite < thema::SIZE_KOMPAKT || kurz;
+    let innen = rect.shrink2(vec2(if schmal { thema::SPACE_5 } else { 36.0 }, 0.0));
     let bild = m.bildschirm();
     let aufnahme = bild == Bildschirm::Aufnahme;
 
@@ -28,7 +34,11 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     let knopf = egui::Rect::from_center_size(
         pos2(
             innen.left() + thema::SIZE_AUFNAHMEKNOPF / 2.0,
-            rect.top() + 28.0 + 76.0,
+            if kurz {
+                rect.center().y
+            } else {
+                rect.top() + 28.0 + 76.0
+            },
         ),
         vec2(thema::SIZE_AUFNAHMEKNOPF, thema::SIZE_AUFNAHMEKNOPF),
     );
@@ -39,6 +49,40 @@ pub fn zeichnen(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
         a.push(Aktion::AufnahmeUmschalten);
     }
 
+    if schmal {
+        let rechts = egui::Rect::from_min_max(
+            pos2(knopf.right() + thema::SPACE_5, knopf.top()),
+            pos2(innen.right(), knopf.bottom()),
+        );
+        let mut r = ui.new_child(egui::UiBuilder::new().max_rect(rechts));
+        r.label(
+            egui::RichText::new(m.uhr())
+                .font(schrift(thema::FONT_SIZE_HELD))
+                .color(f.text_default),
+        );
+        r.label(match bild {
+            Bildschirm::Aufnahme => "Aufnahme läuft",
+            Bildschirm::Erkennt => "Erkennung läuft",
+            Bildschirm::Fertig => "Fertig",
+            _ => "Bereit zum Diktieren",
+        });
+        if kurz {
+            return;
+        }
+        let chips = egui::Rect::from_min_max(
+            pos2(innen.left(), knopf.bottom() + thema::SPACE_3),
+            innen.max,
+        );
+        let mut u = ui.new_child(egui::UiBuilder::new().max_rect(chips));
+        u.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = thema::SPACE_2;
+            if breite >= thema::SIZE_CHRONIK {
+                sprachchip(ui, m, f, a);
+            }
+            mikrofonchip(ui, m, f, a);
+        });
+        return;
+    }
     // Rechts: Uhr und Zustand, Welle, Chips.
     let rechts = egui::Rect::from_min_max(
         pos2(knopf.right() + 28.0, rect.top() + 28.0),
@@ -108,13 +152,12 @@ fn de_zahl(x: f32) -> String {
 
 fn sprachchip(ui: &mut Ui, m: &Modell, f: &Farben, a: &mut Vec<Aktion>) {
     let s = m.sprache();
-    let wer = format!("{} % WER", de_zahl(s.wer));
     let r = chip(
         ui,
         f,
         Icon::Globus,
         s.name,
-        Some(wer.as_str()),
+        None,
         false,
         true,
     )

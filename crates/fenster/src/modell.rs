@@ -122,6 +122,10 @@ pub struct GespraechLauf {
     pub gespraech: Gespraech,
     /// Läuft gerade eine Systemton-Spur?
     pub systemton: bool,
+    /// Dauer abgeschlossener Aufnahmeabschnitte ohne Pausenzeiten.
+    pub versatz_ms: u64,
+    pub spuren: [f32; 2],
+    pub pausiert: bool,
     /// Warum der Systemton fehlt (z. B. „Systemton auf dem Mac folgt“).
     pub systemton_hinweis: Option<String>,
     /// Abschnitte, die gerade erkannt werden (Anzeige mit „…“).
@@ -178,6 +182,21 @@ mod mithoeren_tests {
     }
 
     #[test]
+    fn gespraech_braucht_eine_freie_quelle() {
+        let mut m = modell();
+        m.gespraech_mikrofon_ich = false;
+        assert!(m.gespraech_startbar());
+        m.systemton_hinweis = Some("fehlt".into());
+        assert!(!m.gespraech_startbar());
+        m.systemton_hinweis = None;
+        m.einstellungen.gespraech_system = None;
+        assert!(!m.gespraech_startbar());
+        m.gespraech_mikrofon_ich = true;
+        assert!(m.gespraech_startbar());
+        m.bildschirm_aufnahme = true;
+        assert!(!m.gespraech_startbar());
+    }
+    #[test]
     fn mithoeren_startet_nur_ohne_andere_aufnahme() {
         let mut m = modell();
         assert!(m.mithoeren_startbar());
@@ -185,6 +204,9 @@ mod mithoeren_tests {
         assert!(!m.mithoeren_startbar());
         m.bildschirm_aufnahme = false;
         m.gespraech = GespraechZustand::Laeuft(GespraechLauf {
+            versatz_ms: 0,
+            spuren: [0.; 2],
+            pausiert: false,
             gespraech: Default::default(),
             systemton: false,
             systemton_hinweis: None,
@@ -288,6 +310,7 @@ pub enum Offen {
     Sprache,
     Mikrofon,
     VerlaufMenue,
+    Chronik,
     VerlaufLeeren,
     ModellLoeschen(&'static str),
     GespraechLoeschen,
@@ -425,6 +448,7 @@ pub struct Modell {
     /// Sekunden seit Start, für Blinken und Pulsieren.
     pub zeit: f64,
     /// Gewählter Bereich (Diktate oder Gespräche).
+    pub suche: String,
     pub bereich: Bereich,
     /// Gespeicherte Gespräche, neueste zuerst.
     pub gespraeche: Vec<Gespraech>,
@@ -495,6 +519,7 @@ impl Modell {
             alte_modelle_text: String::new(),
             modelle_ordner_text: String::new(),
             zeit: 0.0,
+            suche: String::new(),
             bereich: Bereich::default(),
             gespraeche: Vec::new(),
             gespraech: GespraechZustand::Start,
@@ -556,7 +581,7 @@ impl Modell {
     }
 
     pub fn beschaeftigt(&self) -> bool {
-        self.bildschirm_aufnahme || self.erkennt || self.mithoeren.laeuft
+        self.nimmt_auf() || self.erkennt
     }
 
     /// Läuft gerade irgendeine Aufnahme (Diktat, Gespräch, Mithören)? Dann
@@ -608,6 +633,56 @@ impl Modell {
             Some(name) if self.geraete.iter().any(|g| g == name) => Some(name),
             _ => self.standardgeraet.as_deref(),
         }
+    }
+
+    pub fn quellen(&self) -> Vec<(String, Option<tonfeder_domain::mithoeren::Quelle>)> {
+        use tonfeder_domain::mithoeren::Quelle;
+        let mut liste = vec![("Aus".into(), None)];
+        if self.systemton_hinweis.is_some() {
+            return liste;
+        }
+        liste.push((
+            if self.plattform == Plattform::Linux {
+                "Standardausgang"
+            } else {
+                "Alle Ausgänge"
+            }
+            .into(),
+            Some(Quelle::default()),
+        ));
+        liste.extend(self.ausgaben.iter().map(|g| {
+            (
+                g.clone(),
+                Some(Quelle::Ausgang {
+                    geraet: Some(g.clone()),
+                }),
+            )
+        }));
+        liste.extend(self.programme.iter().map(|p| {
+            (
+                format!("App · {}", p.name),
+                Some(Quelle::Programm(p.clone())),
+            )
+        }));
+        if let Some(q) = self.gespraech_quelle() {
+            if !liste.iter().any(|(_, v)| v.as_ref() == Some(q)) {
+                liste.push((format!("{} · nicht gefunden", q.titel()), Some(q.clone())));
+            }
+        }
+        liste
+    }
+
+    pub fn gespraech_startbar(&self) -> bool {
+        self.bereit()
+            && !self.beschaeftigt()
+            && (self.gespraech_mikrofon_ich || self.gespraech_quelle().is_some())
+    }
+
+    pub fn gespraech_quelle(&self) -> Option<&tonfeder_domain::mithoeren::Quelle> {
+        self.einstellungen
+            .gespraech_system
+            .as_ref()
+            .filter(|_| self.systemton_hinweis.is_none())
     }
 
     /// Das Mikrofon für den Gesprächs-Mitschnitt: die eigene Einstellung, oder

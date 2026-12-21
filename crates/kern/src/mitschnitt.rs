@@ -275,6 +275,7 @@ pub struct Mitschnitt {
     system_spitze_db: f32,
     /// Pegel der zuletzt angekommenen Proben (0…1, für die Welle).
     pegel: f32,
+    spuren: [f32; 2],
 }
 
 /// Die eine Quelle beim Mithören.
@@ -295,36 +296,31 @@ const HOERBAR_NACH: Duration = Duration::from_millis(1_500);
 
 impl Mitschnitt {
     /// Startet die gewünschten Spuren und kehrt sofort zurück. Das Mikrofon
-    /// läuft, wenn `mit_mikrofon`; der Systemton, wenn `mit_systemton` —
-    /// schlägt der fehl (z. B. auf dem Mac in Etappe 1a), läuft das Gespräch
-    /// ohne ihn, und [`Mitschnitt::system_hinweis`] sagt, warum.
+    /// läuft unabhängig vom gewählten Ausgang oder Programm.
     pub fn starten(
         mikrofon: Option<&str>,
         mit_mikrofon: bool,
-        mit_systemton: bool,
+        ziel: Option<SystemtonZiel>,
     ) -> Result<Mitschnitt> {
+        anyhow::ensure!(
+            mit_mikrofon || ziel.is_some(),
+            "Wähle mindestens eine Tonquelle."
+        );
         let mikro = if mit_mikrofon {
             Some(Mikrofon::starten(mikrofon)?)
         } else {
             None
         };
-        let mut system = None;
-        let mut system_hinweis = None;
-        if mit_systemton {
-            match Systemton::starten() {
-                Ok(s) => system = Some(s),
-                Err(f) => {
-                    protokoll!("mitschnitt: Systemton aus: {f}");
-                    system_hinweis = Some(f);
-                }
-            }
-        }
+        let system = ziel
+            .map(Systemton::starten_mit)
+            .transpose()
+            .map_err(|f| anyhow::anyhow!(f))?;
         let aec = if mikro.is_some() && system.is_some() {
             Some(aec_bauen()?)
         } else {
             None
         };
-        Ok(Self::aus(mikro, system, aec, system_hinweis))
+        Ok(Self::aus(mikro, system, aec, None))
     }
 
     /// Startet genau eine Quelle (Mithören). Ein Systemton, der sich nicht
@@ -365,6 +361,7 @@ impl Mitschnitt {
             system_zuletzt_hoerbar: None,
             system_spitze_db: -120.0,
             pegel: 0.0,
+            spuren: [0.; 2],
         }
     }
 
@@ -381,6 +378,11 @@ impl Mitschnitt {
             return self.system_hinweis.take();
         }
         None
+    }
+
+    /// Getrennte Pegel für Mikrofon und Rechnerton, mit kurzem Nachlauf.
+    pub fn spuren(&self) -> [f32; 2] {
+        self.spuren
     }
 
     /// Pegel der zuletzt angekommenen Proben, 0…1 (wie beim Diktat).
@@ -415,6 +417,14 @@ impl Mitschnitt {
             .is_some_and(|t| t.elapsed() <= HOERBAR_NACH)
     }
 
+    pub fn systemton_warnung(&self) -> Option<&'static str> {
+        tonfeder_domain::gespraech::signalwarnung(
+            self.dauer_ms(),
+            self.system.as_ref()?.start().is_some(),
+            self.system_spitze_db > HOERBAR_DB,
+        )
+    }
+
     /// Lauteste Systemton-Probe bisher in dB (−120 = nie etwas).
     pub fn systemton_spitze_db(&self) -> f32 {
         self.system_spitze_db
@@ -434,11 +444,18 @@ impl Mitschnitt {
         if let Some(f) = system_fehler {
             protokoll!("mitschnitt: Systemton ausgefallen: {f}");
             self.system_hinweis = Some(f);
-            self.system = None;
+            // Auch nach einem Gerätefehler gehören bereits gepufferte
+            // Proben noch zur Aufnahme.
+            let rest = self
+                .system
+                .take()
+                .map(Systemton::beenden)
+                .unwrap_or_default();
+            self.system_fertig.extend_from_slice(&rest);
             // Ohne Referenz nichts mehr herausrechnen: was die AEC noch hält,
             // geht ans Mikrofon, danach läuft es unverändert durch.
             if let Some(mut aec) = self.aec.take() {
-                let rest = aec.abschliessen(&[]);
+                let rest = aec.abschliessen(&rest);
                 self.mikro_fertig.extend_from_slice(&rest);
             }
         }
@@ -452,6 +469,9 @@ impl Mitschnitt {
             .as_ref()
             .map(Systemton::abholen)
             .unwrap_or_default();
+        for (pegel, daten) in self.spuren.iter_mut().zip([&mic_neu, &sys_neu]) {
+            *pegel = crate::aufnahme::pegel(daten).max(*pegel * 0.85);
+        }
         let fuer_pegel = if self.mikro.is_some() {
             &mic_neu
         } else {
@@ -496,7 +516,7 @@ impl Mitschnitt {
             Spur::Mikro,
             &mut aus,
         );
-        if self.system.is_some() {
+        if !self.system_fertig.is_empty() {
             schneiden(
                 &mut self.system_fertig,
                 &mut self.system_offen,
@@ -656,6 +676,11 @@ mod tests {
             t += rate * 3 / 2 + (zahl().abs() * rate as f32) as usize;
         }
         p
+    }
+
+    #[test]
+    fn ohne_quelle_startet_kein_gespraech() {
+        assert!(Mitschnitt::starten(None, false, None).is_err());
     }
 
     #[test]

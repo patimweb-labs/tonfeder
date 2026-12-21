@@ -146,6 +146,14 @@
     }
   },
   "size": {
+    "desktop": { "$value": "960px" },
+    "kompakt": { "$value": "640px" },
+    "formular": { "$value": "560px" },
+    "minimum": { "$value": "320px" },
+    "min-hoehe": { "$value": "480px" },
+    "touch": { "$value": "44px" },
+    "navigation": { "$value": "60px" },
+    "chronik": { "$value": "420px" },
     "kopf": {
       "$value": "48px"
     },

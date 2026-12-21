@@ -93,7 +93,6 @@ impl Mischer {
     pub fn quelle_aus(&mut self, i: usize) {
         if let Some(q) = self.quellen.get_mut(i) {
             q.aus = true;
-            q.puffer.clear();
         }
     }
 
@@ -115,7 +114,7 @@ impl Mischer {
         let enden: Vec<usize> = self
             .quellen
             .iter()
-            .filter(|q| !q.aus)
+            .filter(|q| !q.aus || !q.puffer.is_empty())
             .filter_map(Quelle::ende)
             .collect();
         let Some(&weitest) = enden.iter().max() else {
@@ -124,9 +123,10 @@ impl Mischer {
         let ziel = if alles {
             weitest
         } else {
-            enden
+            self.quellen
                 .iter()
-                .copied()
+                .filter(|q| !q.aus)
+                .filter_map(Quelle::ende)
                 .filter(|&e| e + WARTEN_MAX >= weitest)
                 .min()
                 .unwrap_or(weitest)
@@ -136,7 +136,11 @@ impl Mischer {
         }
         let mut aus = vec![0.0f32; ziel - self.ausgegeben];
         let basis = self.ausgegeben;
-        for q in self.quellen.iter_mut().filter(|q| !q.aus) {
+        for q in self
+            .quellen
+            .iter_mut()
+            .filter(|q| !q.aus || !q.puffer.is_empty())
+        {
             let Some(n) = q.naechster else { continue };
             // Proben vor `basis` (Quelle lag zu weit zurück) verfallen.
             let mut n = n;
@@ -256,6 +260,14 @@ mod tests {
         assert_eq!(m.mischen().len(), 100);
     }
 
+    #[test]
+    fn ausfall_behaelt_bereits_gelieferten_ton() {
+        let mut m = Mischer::neu(1, RATE);
+        m.zufuegen(0, Instant::now(), &[0.4; 100]);
+        m.quelle_aus(0);
+        assert_eq!(m.mischen(), vec![0.4; 100]);
+        assert!(m.abschliessen().is_empty());
+    }
     #[test]
     fn abschliessen_gibt_alles_aus() {
         let t = Instant::now();

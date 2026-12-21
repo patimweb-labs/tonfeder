@@ -1178,23 +1178,26 @@ pub(crate) fn systemton_hinweis() -> Option<&'static str> {
 pub(crate) fn systemton_oeffnen(
     geteilt: &std::sync::Arc<std::sync::Mutex<super::SystemtonPuffer>>,
     geraet: Option<&str>,
+    ersatz_erlaubt: bool,
 ) -> Result<super::SystemtonStrom, String> {
     use cpal::traits::HostTrait;
     let host = super::mikrofon_host();
     let geraete: Vec<cpal::Device> = match geraet {
-        Some(name) => match super::ausgabegeraet_suchen(name) {
-            Some(d) => vec![d],
-            None => {
-                let d = host
-                    .default_output_device()
-                    .ok_or_else(|| "Kein Ausgabegerät für den Systemton gefunden.".to_string())?;
-                crate::protokoll!(
-                    "systemton: {name} fehlt, nehme {}",
-                    geraetename(&d).unwrap_or_else(|| "Standardausgabe".into())
-                );
-                vec![d]
+        Some(name) => {
+            match super::ausgang_pruefen(name, super::ausgabegeraet_suchen(name), ersatz_erlaubt)? {
+                Some(d) => vec![d],
+                None => {
+                    let d = host.default_output_device().ok_or_else(|| {
+                        "Kein Ausgabegerät für den Systemton gefunden.".to_string()
+                    })?;
+                    crate::protokoll!(
+                        "systemton: {name} fehlt, nehme {}",
+                        geraetename(&d).unwrap_or_else(|| "Standardausgabe".into())
+                    );
+                    vec![d]
+                }
             }
-        },
+        }
         None => {
             let alle: Vec<cpal::Device> = host
                 .output_devices()
@@ -1249,7 +1252,7 @@ pub(crate) fn systemton_oeffnen(
         quellen,
         namen,
         geteilt.clone(),
-    )))
+    )?))
 }
 
 fn geraetename(d: &cpal::Device) -> Option<String> {
@@ -1362,7 +1365,7 @@ impl Loopbacks {
         quellen: Vec<std::sync::Arc<std::sync::Mutex<super::SystemtonPuffer>>>,
         namen: Vec<String>,
         ziel: std::sync::Arc<std::sync::Mutex<super::SystemtonPuffer>>,
-    ) -> Loopbacks {
+    ) -> Result<Loopbacks, String> {
         let stopp = std::sync::Arc::new(AtomicBool::new(false));
         let s = stopp.clone();
         let faden = std::thread::Builder::new()
@@ -1379,11 +1382,8 @@ impl Loopbacks {
                     let ende = s.load(Ordering::SeqCst);
                     for (i, q) in quellen.iter().enumerate() {
                         let Ok(mut g) = q.lock() else { continue };
-                        if !aus[i] && g.fehler.take().is_some() {
-                            aus[i] = true;
-                            mischer.quelle_aus(i);
-                        }
-                        if ende {
+                        let ausgefallen = !aus[i] && g.fehler.take().is_some();
+                        if ende || ausgefallen {
                             g.beendet = true;
                             let rest = g
                                 .umrechner
@@ -1397,6 +1397,10 @@ impl Loopbacks {
                         spitze[i] = spitze[i].max(super::spitze_db(&neu));
                         if let (Some(start), false) = (g.start, neu.is_empty()) {
                             mischer.zufuegen(i, start, &neu);
+                        }
+                        if ausgefallen {
+                            aus[i] = true;
+                            mischer.quelle_aus(i);
                         }
                     }
                     let gemischt = if ende {
@@ -1432,12 +1436,12 @@ impl Loopbacks {
                     std::thread::sleep(Duration::from_millis(20));
                 }
             })
-            .ok();
-        Loopbacks {
+            .map_err(|e| format!("Der Systemton-Mischer startet nicht ({e})."))?;
+        Ok(Loopbacks {
             stroeme,
             stopp,
-            faden: Mutex::new(faden),
-        }
+            faden: Mutex::new(Some(faden)),
+        })
     }
 
     pub(crate) fn anhalten(&self) {

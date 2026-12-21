@@ -96,14 +96,19 @@ Everything runs locally, and only text is saved, never audio. Please tell
 everyone in the meeting that it is being transcribed. On macOS, system audio
 needs macOS 14.2 or later; before that, only your microphone is transcribed.
 
-## Listen in
+## Recording sources
 
-The "Mithören" section continuously transcribes whatever plays on one source,
-such as a webinar or a podcast. The source is an output (everything the computer
-plays, or one device), a single app, or a microphone. Start and pause with the
-big button; after a pause it continues the same transcript, and it keeps going
-with the window closed. Only text is saved. Single apps: macOS 14.2+, Windows 10
-version 2004+, Linux with PipeWire.
+In **Mitschreiben**, choose the output used by your call. Windows and macOS
+default to all outputs, Linux to the default PipeWire sink. Select the headset
+directly if the call uses a separate output. For one app, start playing audio
+in it and click **Aktualisieren**. Disable the microphone for a webinar or
+computer audio for a voice note.
+
+Check both meters during a call. Pause to switch outputs, then resume the same
+transcript. Search covers dictations, conversations and older transcripts.
+New transcripts use conversation storage, including its retention settings
+and read access when MCP is enabled. Export to TXT, Markdown or SRT.
+Dictations without segment timestamps produce a single subtitle.
 
 ## Conversations for AI assistants (MCP)
 
@@ -182,6 +187,18 @@ conversations and models are never touched.
 - The log holds times and errors, never dictated text.
 
 ## Development
+
+Narrow windows move navigation to the bottom. Preview tests check key
+actions down to 320 × 480 points. Run
+`cargo test -p tonfeder-fenster --test vorschau kompakt` to generate
+phone, tablet and landscape previews in `target/vorschau/`. These tests
+simulate window sizes on desktop.
+
+On Linux, `bash Scripts/test-gespraech-linux.sh` uses PipeWire, WirePlumber,
+D-Bus and Python 3 to verify that two test tones reach separate tracks
+through virtual devices. To test hardware, play audio, set
+`TONFEDER_TEST_MIKRO` to an empty string for the default microphone and run
+`cargo test -p tonfeder-kern --test gespraech_ton -- --ignored`.
 
 One Rust/egui app for all three systems, built on the same template as
 [mcp-quiver](https://github.com/patimweb-labs/mcp-quiver): the data model as the
