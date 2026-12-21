@@ -48,6 +48,9 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.7.0" date="2026-12-21">
+      <description><p>Dictation and conversation transcription share a searchable history. Monitor microphone and system audio separately, change outputs while paused and export TXT, Markdown or SRT. Compact layouts support small windows.</p></description>
+    </release>
     <release version="0.6.3" date="2026-12-13">
       <description><p>New area "Listen in": continuously transcribe an input, an output or a single application such as the browser. Start and pause with the big button; pausing and resuming keeps appending to the same transcript.</p></description>
     </release>
