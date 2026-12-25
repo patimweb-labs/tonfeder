@@ -1,8 +1,9 @@
-//! Linux: Einfügen über wtype/ydotool/xdotool und die Zwischenablage, die
+//! Linux: Einfügen über die Zwischenablage und Umschalt+Einfg — gedrückt von
+//! einer eigenen virtuellen Tastatur (uinput) oder wtype/ydotool/xdotool —, die
 //! Push-to-Talk-Taste über evdev (`/dev/input`) — das Desktop-Portal
 //! (GlobalShortcuts) bleibt als Fallback, wenn kein Gerät lesbar ist. Wayland
-//! erlaubt keiner App, fremde Fenster zu steuern; dafür braucht es eins dieser
-//! Werkzeuge.
+//! erlaubt keiner App, fremde Fenster zu steuern; dafür braucht es einen dieser
+//! Wege.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use arboard::{GetExtLinux, LinuxClipboardKind, SetExtLinux};
 use tonfeder_domain::einstellungen::{Einfuegen, Taste};
 use tonfeder_domain::ptt::{Ereignis, PortalStand};
 
@@ -21,7 +23,10 @@ use crate::protokoll;
 
 #[path = "linux_evdev.rs"]
 mod linux_evdev;
+#[path = "linux_tastatur.rs"]
+mod linux_tastatur;
 use linux_evdev as evdev_tasten;
+use linux_tastatur::Druck;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sitzung {
@@ -138,36 +143,54 @@ pub fn zustellen(
     let tippen = match art {
         Einfuegen::Tippen => true,
         Einfuegen::Einfuegen => false,
+        // Unter Wayland verrät kein Werkzeug verlässlich das aktive Fenster
+        // (xdotool sieht nur XWayland). Umschalt+Einfg geht auch in Terminals.
         Einfuegen::Automatisch => {
-            aktives_fenster().is_some_and(|k| TERMINALS.iter().any(|t| k.contains(t)))
+            sitzung() == Sitzung::X11
+                && aktives_fenster().is_some_and(|k| TERMINALS.iter().any(|t| k.contains(t)))
         }
     };
-    let Some(name) = tipper() else {
-        return if super::kopieren(text) {
-            Zustellung::Zwischenablage
-        } else {
-            Zustellung::Fehler("Kein Werkzeug zum Einfügen gefunden — bitte ydotool (Wayland) oder xdotool (X11) installieren.".into())
+    let getippt = tippen
+        && match tipper().map(|name| tippe(name, text)) {
+            Some(Ok(())) => true,
+            Some(Err(f)) => {
+                protokoll!("einfuegen: tippen ging nicht ({f}), nehme die Zwischenablage");
+                false
+            }
+            None => false,
         };
-    };
-    let ergebnis = if tippen {
-        match tippe(name, text) {
-            Ok(()) => Zustellung::Getippt,
-            Err(f) => Zustellung::Fehler(f),
-        }
+    let ergebnis = if getippt {
+        Zustellung::Getippt
     } else {
-        einfuegen(name, text)
+        einfuegen(text)
     };
+    protokoll!("einfuegen: {ergebnis:?}");
     if enter && matches!(ergebnis, Zustellung::Getippt | Zustellung::Eingefuegt) {
         std::thread::sleep(Duration::from_millis(120));
-        let mut c = befehl(name);
-        match name {
-            "wtype" => c.args(["-k", "Return"]),
-            "ydotool" => c.args(["key", "28:1", "28:0"]),
-            _ => c.args(["key", "Return"]),
-        };
-        let _ = c.status();
+        if let Err(f) = druecken(Druck::Enter) {
+            protokoll!("einfuegen: Enter ging nicht ({f})");
+        }
     }
     ergebnis
+}
+
+/// Drückt eine Taste im Fenster mit dem Fokus. Unter Wayland zuerst über die
+/// eigene virtuelle Tastatur: sie braucht weder `ydotoold` noch ein Protokoll
+/// des Desktops, nur Schreibzugriff auf `/dev/uinput`.
+fn druecken(druck: Druck) -> Result<(), String> {
+    let mut grund = String::new();
+    if sitzung() != Sitzung::X11 {
+        match linux_tastatur::druecken(druck) {
+            Ok(()) => return Ok(()),
+            Err(f) => grund = format!("/dev/uinput: {f}; "),
+        }
+    }
+    let name = tipper().ok_or_else(|| format!("{grund}kein Werkzeug gefunden"))?;
+    match befehl(name).args(druck.argumente(name)).status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("{grund}{name} endete mit {s}")),
+        Err(f) => Err(format!("{grund}{name} startet nicht: {f}")),
+    }
 }
 
 fn tippe(name: &str, text: &str) -> Result<(), String> {
@@ -186,30 +209,69 @@ fn tippe(name: &str, text: &str) -> Result<(), String> {
     }
 }
 
-fn ablage_lesen() -> Option<String> {
-    arboard::Clipboard::new().ok()?.get_text().ok()
+fn ablage_lesen(art: LinuxClipboardKind) -> Option<String> {
+    arboard::Clipboard::new()
+        .ok()?
+        .get()
+        .clipboard(art)
+        .text()
+        .ok()
 }
 
-fn einfuegen(name: &str, text: &str) -> Zustellung {
-    let alt = ablage_lesen();
+fn ablage_setzen(art: LinuxClipboardKind, text: &str) -> bool {
+    arboard::Clipboard::new()
+        .and_then(|mut c| c.set().clipboard(art).text(text.to_string()))
+        .is_ok()
+}
+
+/// Legt einen leeren Text in die Markierung statt sie zu löschen: Eine leere
+/// Markierung füllt Klipper (KDE) sofort wieder mit dem letzten Text. Der
+/// Vermerk „nicht in den Verlauf“ hält ihn auch hiervon fern.
+fn markierung_leeren() {
+    let geleert = arboard::Clipboard::new().and_then(|mut c| {
+        c.set()
+            .clipboard(LinuxClipboardKind::Primary)
+            .exclude_from_history()
+            .text(String::new())
+    });
+    if let Err(f) = geleert {
+        protokoll!("einfuegen: die Markierung ließ sich nicht leeren ({f})");
+    }
+}
+
+/// Umschalt+Einfg fügt überall ein, auch in Terminals (dort ist Strg+V ein
+/// Steuerzeichen). Manche Terminals nehmen dabei die Markierung statt der
+/// Zwischenablage — deshalb liegt der Text kurz in beiden.
+fn einfuegen(text: &str) -> Zustellung {
+    ueber_ablage(text, || druecken(Druck::Einfuegen))
+}
+
+/// Legt den Text ab, lässt `druecken` einfügen und räumt danach auf. Die
+/// Zwischenablage bekommt ihren alten Inhalt zurück, die Markierung wird immer
+/// geleert: Ist die mittlere Maustaste die Push-to-Talk-Taste, fügt schon ihr
+/// Klick die Markierung ein — mit altem Inhalt stünde der vor jedem Diktat.
+fn ueber_ablage(text: &str, druecken: impl FnOnce() -> Result<(), String>) -> Zustellung {
+    let alt = ablage_lesen(LinuxClipboardKind::Clipboard);
     if !super::kopieren(text) {
         return Zustellung::Fehler("Die Zwischenablage ließ sich nicht beschreiben.".into());
     }
+    if !ablage_setzen(LinuxClipboardKind::Primary, text) {
+        protokoll!("einfuegen: die Markierung ließ sich nicht setzen");
+    }
     std::thread::sleep(Duration::from_millis(40));
-    let mut c = befehl(name);
-    match name {
-        "wtype" => c.args(["-M", "ctrl", "-k", "v", "-m", "ctrl"]),
-        "ydotool" => c.args(["key", "29:1", "47:1", "47:0", "29:0"]),
-        _ => c.args(["key", "--clearmodifiers", "ctrl+v"]),
-    };
-    if !c.status().map(|s| s.success()).unwrap_or(false) {
+    if let Err(f) = druecken() {
+        protokoll!("einfuegen: {f}");
+        markierung_leeren();
         return Zustellung::Zwischenablage;
     }
+    std::thread::sleep(Duration::from_millis(600));
+    // Nur anfassen, wenn niemand inzwischen etwas Neues kopiert oder markiert hat.
+    if ablage_lesen(LinuxClipboardKind::Primary).as_deref() == Some(text) {
+        markierung_leeren();
+    }
     if let Some(alt) = alt {
-        std::thread::sleep(Duration::from_millis(600));
-        // Nur zurücklegen, wenn niemand inzwischen etwas Neues kopiert hat.
-        if ablage_lesen().as_deref() == Some(text) {
-            let _ = super::kopieren(&alt);
+        if ablage_lesen(LinuxClipboardKind::Clipboard).as_deref() == Some(text) {
+            ablage_setzen(LinuxClipboardKind::Clipboard, &alt);
         }
     }
     Zustellung::Eingefuegt
@@ -431,6 +493,10 @@ impl Tasten {
         wecken: Arc<dyn Fn() + Send + Sync>,
     ) -> Option<Self> {
         if freigabe() {
+            // Der Mittelklick fügt die Markierung ein, auch beim ersten Diktat.
+            if taste == Taste::Maus(2) {
+                markierung_leeren();
+            }
             return evdev_tasten::Tasten::starten(taste, ziel, wecken)
                 .map(|evdev| Self { evdev: Some(evdev) });
         }
@@ -741,7 +807,44 @@ pub fn im_dock(_zeigen: bool) {}
 
 #[cfg(test)]
 mod tests {
-    use super::aufruf;
+    use super::*;
+
+    /// Überschreibt nur die Markierung. Aussagekräftig in einer KDE-Sitzung.
+    #[test]
+    #[ignore = "braucht eine Sitzung mit Klipper (KDE)"]
+    fn klipper_fuellt_die_markierung_nicht_nach() {
+        assert!(ablage_setzen(LinuxClipboardKind::Primary, "altes Diktat"));
+        std::thread::sleep(Duration::from_secs(1));
+        markierung_leeren();
+        std::thread::sleep(Duration::from_secs(2));
+        let rest = ablage_lesen(LinuxClipboardKind::Primary);
+        assert_eq!(rest.unwrap_or_default(), "");
+    }
+
+    /// Überschreibt Zwischenablage und Markierung der Sitzung.
+    #[test]
+    #[ignore = "braucht eine eigene Wayland- oder X11-Sitzung"]
+    fn das_diktat_bleibt_nicht_in_der_markierung() {
+        use LinuxClipboardKind::{Clipboard, Primary};
+        assert!(ablage_setzen(Clipboard, "kopiert"));
+        assert!(ablage_setzen(Primary, "altes Diktat"));
+        for text in ["eins", "zwei"] {
+            let z = ueber_ablage(text, || {
+                assert_eq!(ablage_lesen(Clipboard).as_deref(), Some(text));
+                assert_eq!(ablage_lesen(Primary).as_deref(), Some(text));
+                Ok(())
+            });
+            assert_eq!(z, Zustellung::Eingefuegt);
+            // Zeit für Klipper, eine geleerte Markierung wieder zu füllen.
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!(ablage_lesen(Primary).unwrap_or_default(), "");
+            assert_eq!(ablage_lesen(Clipboard).as_deref(), Some("kopiert"));
+        }
+        let z = ueber_ablage("drei", || Err("geht nicht".into()));
+        assert_eq!(z, Zustellung::Zwischenablage);
+        assert_eq!(ablage_lesen(Primary).unwrap_or_default(), "");
+        assert_eq!(ablage_lesen(Clipboard).as_deref(), Some("drei"));
+    }
 
     #[test]
     fn aufruf_nativ_ruft_das_werkzeug_direkt() {

@@ -178,6 +178,8 @@ impl Auswerter {
 fn geraete_oeffnen() -> Vec<Device> {
     evdev::enumerate()
         .filter(|(_, g)| g.supported_keys().is_some())
+        // Was Tonfeder selbst drückt, ist keine Taste des Nutzers.
+        .filter(|(_, g)| g.name() != Some(super::linux_tastatur::NAME))
         .map(|(_, g)| g)
         .collect()
 }

@@ -161,8 +161,9 @@ All packages: **[Releases](https://github.com/patimweb-labs/tonfeder/releases/la
   Alternatively `Tonfeder-…-x86_64.AppImage` (make executable, run) or the
   `.deb` (`sudo apt install ./Tonfeder-…-x86_64.deb`). Push-to-talk via the
   desktop's global shortcut (KDE Plasma ≥ 6.2, GNOME ≥ 48) or your own shortcut
-  bound to `tonfeder --toggle`. To insert into other apps, the host needs
-  `ydotool` (Wayland) or `xdotool` (X11).
+  bound to `tonfeder --toggle`. To insert into other apps, Tonfeder
+  needs write access to `/dev/uinput` or `ydotool` with a running `ydotoold`
+  (Wayland), or `xdotool` (X11).
 
 ### Updates
 
