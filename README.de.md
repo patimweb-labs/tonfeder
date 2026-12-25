@@ -167,8 +167,9 @@ Alle Pakete: **[Releases](https://github.com/patimweb-labs/tonfeder/releases/lat
   Alternativ `Tonfeder-…-x86_64.AppImage` (ausführbar machen, starten) oder
   `.deb` (`sudo apt install ./Tonfeder-…-x86_64.deb`). Push-to-Talk über die
   globale Taste des Desktops (KDE Plasma ≥ 6.2, GNOME ≥ 48) oder ein eigenes
-  Tastenkürzel auf `tonfeder --toggle`. Zum Einfügen in andere Apps braucht der
-  Host `ydotool` (Wayland) bzw. `xdotool` (X11).
+  Tastenkürzel auf `tonfeder --toggle`. Zum Einfügen in andere Apps braucht
+  Tonfeder unter Wayland Schreibzugriff auf `/dev/uinput` oder `ydotool` mit
+  laufendem `ydotoold`, unter X11 `xdotool`.
 
 ### Aktualisierung
 
