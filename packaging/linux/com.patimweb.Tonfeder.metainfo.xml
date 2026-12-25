@@ -48,6 +48,9 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.7.1" date="2026-12-25">
+      <description><p>Dictated text now also arrives in terminals on Linux. The small indicator no longer takes the focus, and pasting works on Wayland without the ydotool service.</p></description>
+    </release>
     <release version="0.7.0" date="2026-12-21">
       <description><p>Dictation and conversation transcription share a searchable history. Monitor microphone and system audio separately, change outputs while paused and export TXT, Markdown or SRT. Compact layouts support small windows.</p></description>
     </release>
