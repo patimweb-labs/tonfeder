@@ -13,7 +13,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use arboard::{GetExtLinux, LinuxClipboardKind, SetExtLinux};
+use arboard::{ClearExtLinux, GetExtLinux, LinuxClipboardKind, SetExtLinux};
 use tonfeder_domain::einstellungen::{Einfuegen, Taste};
 use tonfeder_domain::ptt::{Ereignis, PortalStand};
 
@@ -224,6 +224,14 @@ fn ablage_setzen(art: LinuxClipboardKind, text: &str) -> bool {
         .is_ok()
 }
 
+fn markierung_leeren() {
+    let geleert = arboard::Clipboard::new()
+        .and_then(|mut c| c.clear_with().clipboard(LinuxClipboardKind::Primary));
+    if let Err(f) = geleert {
+        protokoll!("einfuegen: die Markierung ließ sich nicht leeren ({f})");
+    }
+}
+
 /// Umschalt+Einfg fügt überall ein, auch in Terminals (dort ist Strg+V ein
 /// Steuerzeichen). Manche Terminals nehmen dabei die Markierung statt der
 /// Zwischenablage — deshalb liegt der Text kurz in beiden.
@@ -245,10 +253,17 @@ fn einfuegen(text: &str) -> Zustellung {
     std::thread::sleep(Duration::from_millis(600));
     for (art, alt) in BEIDE.into_iter().zip(alt) {
         // Nur zurücklegen, wenn niemand inzwischen etwas Neues kopiert hat.
-        if let Some(alt) = alt {
-            if ablage_lesen(art).as_deref() == Some(text) {
+        if ablage_lesen(art).as_deref() != Some(text) {
+            continue;
+        }
+        match alt {
+            Some(alt) => {
                 ablage_setzen(art, &alt);
             }
+            // Bliebe der Text in der Markierung, fügte ihn der nächste
+            // Mittelklick noch einmal ein.
+            None if matches!(art, LinuxClipboardKind::Primary) => markierung_leeren(),
+            None => {}
         }
     }
     Zustellung::Eingefuegt
