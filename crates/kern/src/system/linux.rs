@@ -236,9 +236,15 @@ fn markierung_leeren() {
 /// Steuerzeichen). Manche Terminals nehmen dabei die Markierung statt der
 /// Zwischenablage — deshalb liegt der Text kurz in beiden.
 fn einfuegen(text: &str) -> Zustellung {
-    const BEIDE: [LinuxClipboardKind; 2] =
-        [LinuxClipboardKind::Clipboard, LinuxClipboardKind::Primary];
-    let alt = BEIDE.map(ablage_lesen);
+    ueber_ablage(text, || druecken(Druck::Einfuegen))
+}
+
+/// Legt den Text ab, lässt `druecken` einfügen und räumt danach auf. Die
+/// Zwischenablage bekommt ihren alten Inhalt zurück, die Markierung wird immer
+/// geleert: Ist die mittlere Maustaste die Push-to-Talk-Taste, fügt schon ihr
+/// Klick die Markierung ein — mit altem Inhalt stünde der vor jedem Diktat.
+fn ueber_ablage(text: &str, druecken: impl FnOnce() -> Result<(), String>) -> Zustellung {
+    let alt = ablage_lesen(LinuxClipboardKind::Clipboard);
     if !super::kopieren(text) {
         return Zustellung::Fehler("Die Zwischenablage ließ sich nicht beschreiben.".into());
     }
@@ -246,24 +252,19 @@ fn einfuegen(text: &str) -> Zustellung {
         protokoll!("einfuegen: die Markierung ließ sich nicht setzen");
     }
     std::thread::sleep(Duration::from_millis(40));
-    if let Err(f) = druecken(Druck::Einfuegen) {
+    if let Err(f) = druecken() {
         protokoll!("einfuegen: {f}");
+        markierung_leeren();
         return Zustellung::Zwischenablage;
     }
     std::thread::sleep(Duration::from_millis(600));
-    for (art, alt) in BEIDE.into_iter().zip(alt) {
-        // Nur zurücklegen, wenn niemand inzwischen etwas Neues kopiert hat.
-        if ablage_lesen(art).as_deref() != Some(text) {
-            continue;
-        }
-        match alt {
-            Some(alt) => {
-                ablage_setzen(art, &alt);
-            }
-            // Bliebe der Text in der Markierung, fügte ihn der nächste
-            // Mittelklick noch einmal ein.
-            None if matches!(art, LinuxClipboardKind::Primary) => markierung_leeren(),
-            None => {}
+    // Nur anfassen, wenn niemand inzwischen etwas Neues kopiert oder markiert hat.
+    if ablage_lesen(LinuxClipboardKind::Primary).as_deref() == Some(text) {
+        markierung_leeren();
+    }
+    if let Some(alt) = alt {
+        if ablage_lesen(LinuxClipboardKind::Clipboard).as_deref() == Some(text) {
+            ablage_setzen(LinuxClipboardKind::Clipboard, &alt);
         }
     }
     Zustellung::Eingefuegt
@@ -795,7 +796,30 @@ pub fn im_dock(_zeigen: bool) {}
 
 #[cfg(test)]
 mod tests {
-    use super::aufruf;
+    use super::*;
+
+    /// Überschreibt Zwischenablage und Markierung der Sitzung.
+    #[test]
+    #[ignore = "braucht eine eigene Wayland- oder X11-Sitzung"]
+    fn das_diktat_bleibt_nicht_in_der_markierung() {
+        use LinuxClipboardKind::{Clipboard, Primary};
+        assert!(ablage_setzen(Clipboard, "kopiert"));
+        assert!(ablage_setzen(Primary, "altes Diktat"));
+        for text in ["eins", "zwei"] {
+            let z = ueber_ablage(text, || {
+                assert_eq!(ablage_lesen(Clipboard).as_deref(), Some(text));
+                assert_eq!(ablage_lesen(Primary).as_deref(), Some(text));
+                Ok(())
+            });
+            assert_eq!(z, Zustellung::Eingefuegt);
+            assert_eq!(ablage_lesen(Primary), None);
+            assert_eq!(ablage_lesen(Clipboard).as_deref(), Some("kopiert"));
+        }
+        let z = ueber_ablage("drei", || Err("geht nicht".into()));
+        assert_eq!(z, Zustellung::Zwischenablage);
+        assert_eq!(ablage_lesen(Primary), None);
+        assert_eq!(ablage_lesen(Clipboard).as_deref(), Some("drei"));
+    }
 
     #[test]
     fn aufruf_nativ_ruft_das_werkzeug_direkt() {
