@@ -13,7 +13,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use arboard::{ClearExtLinux, GetExtLinux, LinuxClipboardKind, SetExtLinux};
+use arboard::{GetExtLinux, LinuxClipboardKind, SetExtLinux};
 use tonfeder_domain::einstellungen::{Einfuegen, Taste};
 use tonfeder_domain::ptt::{Ereignis, PortalStand};
 
@@ -224,9 +224,16 @@ fn ablage_setzen(art: LinuxClipboardKind, text: &str) -> bool {
         .is_ok()
 }
 
+/// Legt einen leeren Text in die Markierung statt sie zu löschen: Eine leere
+/// Markierung füllt Klipper (KDE) sofort wieder mit dem letzten Text. Der
+/// Vermerk „nicht in den Verlauf“ hält ihn auch hiervon fern.
 fn markierung_leeren() {
-    let geleert = arboard::Clipboard::new()
-        .and_then(|mut c| c.clear_with().clipboard(LinuxClipboardKind::Primary));
+    let geleert = arboard::Clipboard::new().and_then(|mut c| {
+        c.set()
+            .clipboard(LinuxClipboardKind::Primary)
+            .exclude_from_history()
+            .text(String::new())
+    });
     if let Err(f) = geleert {
         protokoll!("einfuegen: die Markierung ließ sich nicht leeren ({f})");
     }
@@ -486,6 +493,10 @@ impl Tasten {
         wecken: Arc<dyn Fn() + Send + Sync>,
     ) -> Option<Self> {
         if freigabe() {
+            // Der Mittelklick fügt die Markierung ein, auch beim ersten Diktat.
+            if taste == Taste::Maus(2) {
+                markierung_leeren();
+            }
             return evdev_tasten::Tasten::starten(taste, ziel, wecken)
                 .map(|evdev| Self { evdev: Some(evdev) });
         }
@@ -798,6 +809,18 @@ pub fn im_dock(_zeigen: bool) {}
 mod tests {
     use super::*;
 
+    /// Überschreibt nur die Markierung. Aussagekräftig in einer KDE-Sitzung.
+    #[test]
+    #[ignore = "braucht eine Sitzung mit Klipper (KDE)"]
+    fn klipper_fuellt_die_markierung_nicht_nach() {
+        assert!(ablage_setzen(LinuxClipboardKind::Primary, "altes Diktat"));
+        std::thread::sleep(Duration::from_secs(1));
+        markierung_leeren();
+        std::thread::sleep(Duration::from_secs(2));
+        let rest = ablage_lesen(LinuxClipboardKind::Primary);
+        assert_eq!(rest.unwrap_or_default(), "");
+    }
+
     /// Überschreibt Zwischenablage und Markierung der Sitzung.
     #[test]
     #[ignore = "braucht eine eigene Wayland- oder X11-Sitzung"]
@@ -812,12 +835,14 @@ mod tests {
                 Ok(())
             });
             assert_eq!(z, Zustellung::Eingefuegt);
-            assert_eq!(ablage_lesen(Primary), None);
+            // Zeit für Klipper, eine geleerte Markierung wieder zu füllen.
+            std::thread::sleep(Duration::from_secs(1));
+            assert_eq!(ablage_lesen(Primary).unwrap_or_default(), "");
             assert_eq!(ablage_lesen(Clipboard).as_deref(), Some("kopiert"));
         }
         let z = ueber_ablage("drei", || Err("geht nicht".into()));
         assert_eq!(z, Zustellung::Zwischenablage);
-        assert_eq!(ablage_lesen(Primary), None);
+        assert_eq!(ablage_lesen(Primary).unwrap_or_default(), "");
         assert_eq!(ablage_lesen(Clipboard).as_deref(), Some("drei"));
     }
 
